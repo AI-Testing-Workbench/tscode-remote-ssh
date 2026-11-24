@@ -97,6 +97,7 @@ describe('SidebarViewProvider', () => {
         expect(view.webview.html).toContain('<span class="status-label">准备中</span>');
         expect(view.webview.html).toContain('<span class="status-dot pending"></span>\n                    <span class="status-label">同步中</span>');
         expect(view.webview.html).toContain('.status-dot.stopped, .status-dot.failed, .status-dot.error');
+        expect(view.webview.html).toContain('<path d="M6 3h8l4 4v14H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/>');
         expect(view.webview.html).toContain('data-action="connect"');
         expect((view.webview.html.match(/data-action="copyServiceId"/g) ?? [])).toHaveLength(7);
         expect(view.webview.html).toContain('title="复制云端沙箱标识码"');
@@ -268,7 +269,14 @@ describe('SidebarViewProvider', () => {
 
         view.fireMessage({ command: 'toggleContainerFiles', requestId: 'files-open-connected' });
         await flushMessages();
-        expect(view.webview.html).toMatch(/data-action="create"[^>]*disabled/);
+        const toolbarHtml = view.webview.html.match(/<div class="toolbar-actions" role="toolbar">([\s\S]*?)<\/div>/)?.[1] ?? '';
+        expect(toolbarHtml).not.toContain('data-action="create"');
+        expect(toolbarHtml).not.toContain('data-action="clearExpired"');
+        expect(toolbarHtml).toContain('data-action="returnToServices"');
+        expect(toolbarHtml).not.toContain('data-action="openAdmin"');
+        expect(toolbarHtml).not.toContain('data-action="openConfig"');
+        expect(toolbarHtml).toContain('data-search-action="open"');
+        expect(toolbarHtml).toContain('data-action="refresh"');
     });
 
     it('loads C104 file records in two groups with config names and no exposed share URLs', async () => {
@@ -302,8 +310,9 @@ describe('SidebarViewProvider', () => {
         const userApi = createUserApi(true);
         userApi.getContainerFiles = vi.fn(async () => ({ containers: [active, pending, failed, unknown, running, nearExpiry, expired] }));
         const sync = { refresh: vi.fn(async () => ({ containers: [], changed: false })) };
+        const configuredServiceName = 'Configured service name that exceeds the available sidebar width';
         const config = createConfig([
-            { ...configuredContainer('file-active', 'ssh-host-active'), name: 'Configured service name' },
+            { ...configuredContainer('file-active', 'ssh-host-active'), name: configuredServiceName },
         ]);
         const view = createWebviewView();
         const provider = createProvider({ state, userApi, sync, config, view });
@@ -321,12 +330,19 @@ describe('SidebarViewProvider', () => {
         expect(view.webview.html).toContain('>运行中<span>6</span>');
         expect(view.webview.html).toContain('>已过期<span>1</span>');
         expect(view.webview.html).not.toContain('其他状态');
-        expect(view.webview.html).toContain('<strong class="service-name">Configured service name</strong>');
-        expect(view.webview.html).toContain('<strong class="service-name">sandbox</strong>');
+        expect(view.webview.html).toContain(`<strong class="service-name" title="${configuredServiceName}">${configuredServiceName}</strong>`);
+        expect(view.webview.html).toContain('<strong class="service-name" title="sandbox">sandbox</strong>');
         expect(view.webview.html).toContain('data-service-id="file-active"');
-        expect(view.webview.html).toContain('<div class="service-heading">');
+        expect(view.webview.html).toContain('<div class="service-heading file-service-cell" role="cell">');
         expect(view.webview.html).toContain('<div class="service-name-row">');
         expect(view.webview.html).toContain('<div class="service-status">');
+        expect(view.webview.html).toContain('<div class="file-container-table" role="table" aria-label="运行中产物" data-files-table="running">');
+        expect(view.webview.html).toContain('data-files-table="running"');
+        expect(view.webview.html).toContain('data-files-table="expired"');
+        expect(view.webview.html).toContain('<div class="file-container-table-header" role="row">');
+        expect(view.webview.html).toContain('<span class="file-table-service-header" role="columnheader">服务</span>');
+        expect(view.webview.html).toContain('<span class="file-table-share-header" role="columnheader">产物共享链接</span>');
+        expect(view.webview.html).not.toContain('有效期</span>');
         expect(view.webview.html).toContain('<button class="service-copy-button');
         expect(view.webview.html).toContain('>运行中</span>');
         expect(view.webview.html).toContain('>已停止</span>');
@@ -339,18 +355,29 @@ describe('SidebarViewProvider', () => {
         expect(view.webview.html).not.toContain('服务剩余时间:');
         expect(view.webview.html).toContain('>已过期</span>');
         const toolbarHtml = view.webview.html.match(/<div class="toolbar-actions" role="toolbar">([\s\S]*?)<\/div>/)?.[1] ?? '';
-        expect((toolbarHtml.match(/<button\b/g) ?? [])).toHaveLength(7);
+        expect((toolbarHtml.match(/<button\b/g) ?? [])).toHaveLength(5);
         expect(toolbarHtml).toContain('data-action="openAdmin"');
         expect(toolbarHtml).toContain('data-action="openConfig"');
+        expect(toolbarHtml).toContain('data-action="returnToServices"');
+        expect(toolbarHtml).toContain('data-search-action="open"');
+        expect(toolbarHtml).toContain('data-action="refresh"');
+        expect(toolbarHtml).toContain('<path d="m9 14-5-5 5-5"/><path d="M4 9h8a7 7 0 0 1 7 7v2"/>');
+        expect(toolbarHtml).not.toContain('<path d="M6 3h8l4 4v14H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/>');
+        expect(view.webview.html).toContain('data-files-page-action="previous" data-files-page-group="running"');
+        expect(view.webview.html).toContain('data-files-page-action="next" data-files-page-group="expired"');
+        expect(toolbarHtml).not.toContain('data-action="create"');
+        expect(toolbarHtml).not.toContain('data-action="clearExpired"');
         expect(view.webview.html).not.toContain('https://files.example.test/share/secret-active');
         expect(view.webview.html).not.toContain('CPU占用率');
         expect(view.webview.html).not.toContain('内存使用率');
         expect(view.webview.html).not.toMatch(/<button[^>]*data-action="(?:connect|restart|delete)"/);
-        expect(view.webview.html).toMatch(/data-action="openContainerFileShare" data-service-id="file-active"[^>]*>[\s\S]*?产物共享链接/);
-        expect(view.webview.html).toMatch(/data-action="openContainerFileShare" data-service-id="file-expired"[^>]*disabled/);
-        expect(view.webview.html).toMatch(/data-action="create"[^>]*disabled/);
-        expect(view.webview.html).toMatch(/data-action="clearExpired"[^>]*disabled/);
-        expect(view.webview.html).toContain('.file-card-actions { justify-content: flex-start;');
+        expect(view.webview.html).toMatch(/data-action="openContainerFileShare" data-service-id="file-active"[^>]*>[\s\S]*?打开/);
+        expect(view.webview.html).toMatch(/data-action="openContainerFileShare" data-service-id="file-expired"[^>]*disabled>[\s\S]*?打开/);
+        expect(view.webview.html).toContain('.file-container-table .file-container-card { padding: 0; border: 0; border-top: 1px solid var(--outline);');
+        expect(view.webview.html).toContain('.file-container-card .service-name { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; overflow-wrap: normal; text-overflow: ellipsis; white-space: nowrap;');
+        expect(view.webview.html).toContain('.file-container-table-header, .file-container-main-row { display: grid; grid-template-columns: minmax(0, 1fr) auto;');
+        expect(view.webview.html).toContain('.file-card-actions { display: flex; align-items: center; justify-content: center;');
+        expect(view.webview.html).toContain('.file-expiration-row { display: grid; justify-items: center;');
         expect(view.webview.html).toContain('border-radius: 999px; color: var(--primary);');
         const activeCard = view.webview.html.match(/<article class="container-card file-container-card" data-service-id="file-active"[\s\S]*?<\/article>/)?.[0] ?? '';
         const runningCard = view.webview.html.match(/<article class="container-card file-container-card" data-service-id="file-running"[\s\S]*?<\/article>/)?.[0] ?? '';
@@ -358,8 +385,12 @@ describe('SidebarViewProvider', () => {
         expect((activeCard.match(/<button\b/g) ?? [])).toHaveLength(2);
         expect(runningCard).not.toContain('class="expiration-status');
         expect(nearExpiryCard).toContain('class="expiration-status warning">此云端服务剩余有效时间不足 1 小时');
-        expect(activeCard).toContain('class="card-actions file-card-actions"');
+        expect(activeCard).toContain('class="file-container-main-row" role="row"');
+        expect(activeCard).toContain('class="file-expiration-row" role="row"');
+        expect(activeCard).toContain('class="file-expiration-cell" role="cell" aria-colspan="2"');
+        expect(activeCard).toContain('class="file-card-actions" role="cell"');
         expect(activeCard).toContain('class="action-button file-share-button');
+        expect(activeCard).toMatch(/class="file-container-main-row"[\s\S]*?class="file-expiration-row"/);
         expect(activeCard).not.toContain('file-container-details');
         expect(activeCard).not.toContain('服务 ID:');
         expect(activeCard).not.toContain('Gitee:');
@@ -372,6 +403,7 @@ describe('SidebarViewProvider', () => {
         view.fireMessage({ command: 'copyServiceId', serviceId: 'file-active', requestId: 'copy-file-service-id' });
         await flushMessages();
         expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('file-active');
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalledWith('云端沙箱标识码已复制，请按需联系支持人员获取帮助');
     });
 
     it('keeps the all-container page isolated from sync updates and returns through the same toolbar icon', async () => {
@@ -2133,6 +2165,113 @@ describe('Webview script', () => {
         expect(WEBVIEW_SCRIPT).toContain('operationComplete');
     });
 
+    it('paginates running and expired file tables independently and resets pages when searching', () => {
+        const makeFileCard = (group: string, index: number): ScriptElement => createScriptElement({
+            'data-service-id': `${group}-${index}`,
+            'data-search-host': `${group}-${index}`,
+            'data-search-name': `${group}-${index}`,
+        });
+        const runningCards = Array.from({ length: 12 }, (_, index) => makeFileCard('running', index + 1));
+        const expiredCards = Array.from({ length: 11 }, (_, index) => makeFileCard('expired', index + 1));
+        const runningTable = createScriptElement({ 'data-files-table': 'running' });
+        const expiredTable = createScriptElement({ 'data-files-table': 'expired' });
+        runningTable.querySelectorAll = selector => selector === '.container-card[data-service-id]' ? runningCards : [];
+        expiredTable.querySelectorAll = selector => selector === '.container-card[data-service-id]' ? expiredCards : [];
+        const runningPagination = createScriptElement({ 'data-files-pagination': 'running', hidden: '' });
+        const expiredPagination = createScriptElement({ 'data-files-pagination': 'expired', hidden: '' });
+        const runningPageLabel = createScriptElement({ 'data-files-page-label': 'running' });
+        const expiredPageLabel = createScriptElement({ 'data-files-page-label': 'expired' });
+        const runningPrevious = createScriptElement({ 'data-files-page-action': 'previous', 'data-files-page-group': 'running', disabled: '' });
+        const runningNext = createScriptElement({ 'data-files-page-action': 'next', 'data-files-page-group': 'running', disabled: '' });
+        const expiredPrevious = createScriptElement({ 'data-files-page-action': 'previous', 'data-files-page-group': 'expired', disabled: '' });
+        const expiredNext = createScriptElement({ 'data-files-page-action': 'next', 'data-files-page-group': 'expired', disabled: '' });
+        const sidebarPage = createScriptElement({ 'data-sidebar-page': 'files' });
+        const searchPanel = createScriptElement({ 'data-search-panel': '' });
+        const searchInput = createScriptElement({ 'data-search-input': '' });
+        const searchEmpty = createScriptElement({ 'data-search-empty': '' });
+        const selectorElements = new Map<string, ScriptElement>([
+            ['[data-sidebar-page]', sidebarPage],
+            ['[data-search-panel]', searchPanel],
+            ['[data-search-input]', searchInput],
+            ['[data-search-empty]', searchEmpty],
+            ['[data-files-pagination="running"]', runningPagination],
+            ['[data-files-pagination="expired"]', expiredPagination],
+            ['[data-files-page-label="running"]', runningPageLabel],
+            ['[data-files-page-label="expired"]', expiredPageLabel],
+            ['[data-files-page-action="previous"][data-files-page-group="running"]', runningPrevious],
+            ['[data-files-page-action="next"][data-files-page-group="running"]', runningNext],
+            ['[data-files-page-action="previous"][data-files-page-group="expired"]', expiredPrevious],
+            ['[data-files-page-action="next"][data-files-page-group="expired"]', expiredNext],
+        ]);
+        const document = {
+            querySelector: (selector: string): ScriptElement | undefined => selectorElements.get(selector),
+            querySelectorAll: (selector: string): ScriptElement[] => {
+                if (selector === '[data-files-table]') {
+                    return [runningTable, expiredTable];
+                }
+                if (selector === '[data-files-page-action]') {
+                    return [runningPrevious, runningNext, expiredPrevious, expiredNext];
+                }
+                return [];
+            },
+        };
+        let viewState: Record<string, unknown> = {
+            sidebarSearchPage: 'files',
+            containerFilesSearch: { open: true, input: '', query: '' },
+            containerFilesPagination: { running: 1, expired: 1 },
+        };
+
+        new Script(WEBVIEW_SCRIPT).runInNewContext({
+            acquireVsCodeApi: () => ({
+                getState: () => viewState,
+                setState: (state: Record<string, unknown>) => { viewState = state; },
+                postMessage: () => undefined,
+            }),
+            document,
+            window: { addEventListener: () => undefined },
+        });
+
+        expect(runningCards.slice(0, 5).every(card => !card.hidden)).toBe(true);
+        expect(runningCards.slice(5).every(card => card.hidden)).toBe(true);
+        expect(expiredCards.slice(0, 5).every(card => !card.hidden)).toBe(true);
+        expect(expiredCards.slice(5).every(card => card.hidden)).toBe(true);
+        expect(runningPagination.hidden).toBe(false);
+        expect(expiredPagination.hidden).toBe(false);
+        expect(runningPageLabel.textContent).toBe('第 1 / 3 页');
+        expect(expiredPageLabel.textContent).toBe('第 1 / 3 页');
+
+        runningNext.fire('click', { target: runningNext });
+
+        expect(runningCards.slice(0, 5).every(card => card.hidden)).toBe(true);
+        expect(runningCards.slice(5, 10).every(card => !card.hidden)).toBe(true);
+        expect(runningCards.slice(10).every(card => card.hidden)).toBe(true);
+        expect(expiredCards.slice(0, 5).every(card => !card.hidden)).toBe(true);
+        expect(runningPageLabel.textContent).toBe('第 2 / 3 页');
+        expect(runningPrevious.hasAttribute('disabled')).toBe(false);
+        expect(runningNext.hasAttribute('disabled')).toBe(false);
+        expect((viewState.containerFilesPagination as { running: number }).running).toBe(2);
+
+        runningNext.fire('click', { target: runningNext });
+
+        expect(runningCards.slice(0, 10).every(card => card.hidden)).toBe(true);
+        expect(runningCards.slice(10).every(card => !card.hidden)).toBe(true);
+        expect(runningPageLabel.textContent).toBe('第 3 / 3 页');
+        expect(runningNext.hasAttribute('disabled')).toBe(true);
+        expect((viewState.containerFilesPagination as { running: number }).running).toBe(3);
+
+        searchInput.value = 'running-12';
+        searchInput.fire('input', { target: searchInput });
+
+        expect(runningCards[11].hidden).toBe(false);
+        expect(runningCards.slice(0, 11).every(card => card.hidden)).toBe(true);
+        expect(expiredCards.every(card => card.hidden)).toBe(true);
+        expect(runningPageLabel.textContent).toBe('第 1 / 1 页');
+        expect(runningPagination.hidden).toBe(true);
+        expect(expiredPagination.hidden).toBe(true);
+        expect(searchEmpty.hidden).toBe(true);
+        expect((viewState.containerFilesPagination as { running: number }).running).toBe(1);
+    });
+
     it('connects when the service card itself is double-clicked', () => {
         const messages: unknown[] = [];
         const card = createScriptElement({
@@ -2474,7 +2613,10 @@ function syncedContainer(
 }
 
 interface ScriptElement {
+    hidden: boolean;
     innerHTML: string;
+    textContent: string;
+    value: string;
     addEventListener(type: string, listener: (event: { target: ScriptElement }) => void): void;
     classList: {
         add(value: string): void;
@@ -2484,6 +2626,8 @@ interface ScriptElement {
     fire(type: string, event: { target: ScriptElement }): void;
     getAttribute(name: string): string | null;
     hasAttribute(name: string): boolean;
+    querySelector(selector: string): ScriptElement | undefined;
+    querySelectorAll(selector: string): ScriptElement[];
     removeAttribute(name: string): void;
     setAttribute(name: string, value: string): void;
 }
@@ -2493,7 +2637,10 @@ function createScriptElement(initialAttributes: Record<string, string>, innerHTM
     const classes = new Set<string>();
     const listeners = new Map<string, (event: { target: ScriptElement }) => void>();
     return {
+        hidden: initialAttributes.hidden !== undefined,
         innerHTML,
+        textContent: '',
+        value: '',
         classList: {
             add: value => classes.add(value),
             contains: value => classes.has(value),
@@ -2502,6 +2649,8 @@ function createScriptElement(initialAttributes: Record<string, string>, innerHTM
         fire: (type, event) => listeners.get(type)?.(event),
         getAttribute: name => attributes.get(name) ?? null,
         hasAttribute: name => attributes.has(name),
+        querySelector: () => undefined,
+        querySelectorAll: () => [],
         removeAttribute: name => { attributes.delete(name); },
         setAttribute: (name, value) => { attributes.set(name, value); },
         addEventListener: (type: string, listener: (event: { target: ScriptElement }) => void) => {

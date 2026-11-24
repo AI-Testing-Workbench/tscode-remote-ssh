@@ -49,6 +49,7 @@ if (previousSidebarPage !== undefined && previousSidebarPage !== sidebarPage && 
         sidebarSearchPage: sidebarPage,
         serviceSearch: { open: false, input: '', query: '' },
         containerFilesSearch: { open: false, input: '', query: '' },
+        containerFilesPagination: { running: 1, expired: 1 },
     });
 } else if (previousSidebarPage === undefined && typeof vscode.setState === 'function') {
     vscode.setState({ ...readViewState(), sidebarSearchPage: sidebarPage });
@@ -61,25 +62,82 @@ let serviceSearchState = searchStateValue && typeof searchStateValue === 'object
         query: typeof searchStateValue.input === 'string' ? searchStateValue.input.trim() : '',
     }
     : { open: false, input: '', query: '' };
+const FILES_PAGE_SIZE = 5;
+const readFilesPage = group => {
+    const savedPages = readViewState().containerFilesPagination;
+    const page = savedPages && typeof savedPages === 'object' ? savedPages[group] : undefined;
+    return Number.isInteger(page) && page > 0 ? page : 1;
+};
+let containerFilesPagination = {
+    running: readFilesPage('running'),
+    expired: readFilesPage('expired'),
+};
+const writeContainerFilesPagination = () => {
+    if (typeof vscode.setState !== 'function') return;
+    vscode.setState({ ...readViewState(), sidebarSearchPage: sidebarPage, containerFilesPagination });
+};
 const writeServiceSearchState = () => {
     if (typeof vscode.setState !== 'function') return;
-    vscode.setState({ ...readViewState(), sidebarSearchPage: sidebarPage, [searchStateKey]: { ...serviceSearchState } });
+    vscode.setState({
+        ...readViewState(),
+        sidebarSearchPage: sidebarPage,
+        [searchStateKey]: { ...serviceSearchState },
+        ...(sidebarPage === 'files' ? { containerFilesPagination } : {}),
+    });
 };
 const applyServiceSearch = () => {
     const query = serviceSearchState.query.toLowerCase();
     let visibleCount = 0;
-    const serviceCards = document.querySelectorAll('.container-card[data-service-id]');
-    serviceCards.forEach(card => {
+    const matchesQuery = card => {
         const values = [
             card.getAttribute('data-search-host'),
             card.getAttribute('data-search-name'),
             card.getAttribute('data-search-service-id') || card.getAttribute('data-service-id'),
             card.getAttribute('data-search-extra'),
         ];
-        const matches = !query || values.some(value => typeof value === 'string' && value.toLowerCase().includes(query));
-        card.hidden = !matches;
-        if (matches) visibleCount += 1;
-    });
+        return !query || values.some(value => typeof value === 'string' && value.toLowerCase().includes(query));
+    };
+    if (sidebarPage === 'files') {
+        let paginationChanged = false;
+        document.querySelectorAll('[data-files-table]').forEach(table => {
+            const group = table.getAttribute('data-files-table');
+            if (group !== 'running' && group !== 'expired') return;
+            const cards = Array.from(table.querySelectorAll('.container-card[data-service-id]'));
+            const matchingCards = cards.filter(matchesQuery);
+            visibleCount += matchingCards.length;
+            const pageCount = Math.max(1, Math.ceil(matchingCards.length / FILES_PAGE_SIZE));
+            const page = Math.min(containerFilesPagination[group], pageCount);
+            if (page !== containerFilesPagination[group]) {
+                containerFilesPagination = { ...containerFilesPagination, [group]: page };
+                paginationChanged = true;
+            }
+            const startIndex = (page - 1) * FILES_PAGE_SIZE;
+            const visibleCards = new Set(matchingCards.slice(startIndex, startIndex + FILES_PAGE_SIZE));
+            cards.forEach(card => { card.hidden = !visibleCards.has(card); });
+
+            const pagination = document.querySelector('[data-files-pagination="' + group + '"]');
+            if (pagination) pagination.hidden = matchingCards.length <= FILES_PAGE_SIZE;
+            const pageLabel = document.querySelector('[data-files-page-label="' + group + '"]');
+            if (pageLabel) pageLabel.textContent = '第 ' + page + ' / ' + pageCount + ' 页';
+            const previousButton = document.querySelector('[data-files-page-action="previous"][data-files-page-group="' + group + '"]');
+            const nextButton = document.querySelector('[data-files-page-action="next"][data-files-page-group="' + group + '"]');
+            if (previousButton) {
+                if (page <= 1) previousButton.setAttribute('disabled', '');
+                else previousButton.removeAttribute('disabled');
+            }
+            if (nextButton) {
+                if (page >= pageCount) nextButton.setAttribute('disabled', '');
+                else nextButton.removeAttribute('disabled');
+            }
+        });
+        if (paginationChanged) writeContainerFilesPagination();
+    } else {
+        document.querySelectorAll('.container-card[data-service-id]').forEach(card => {
+            const matches = matchesQuery(card);
+            card.hidden = !matches;
+            if (matches) visibleCount += 1;
+        });
+    }
     if (noServicesState) {
         noServicesState.hidden = false;
         if (noServicesText) {
@@ -100,6 +158,7 @@ if (searchPanel && searchInput) {
             input: searchInput.value,
             query: searchInput.value.trim(),
         };
+        if (sidebarPage === 'files') containerFilesPagination = { running: 1, expired: 1 };
         writeServiceSearchState();
         applyServiceSearch();
     });
@@ -117,6 +176,7 @@ if (searchPanel && searchInput) {
         } else if (action === 'close') {
             button.addEventListener('click', () => {
                 serviceSearchState = { open: false, input: '', query: '' };
+                if (sidebarPage === 'files') containerFilesPagination = { running: 1, expired: 1 };
                 searchPanel.hidden = true;
                 searchInput.value = '';
                 if (searchOpenButton) {
@@ -129,6 +189,22 @@ if (searchPanel && searchInput) {
         }
     });
 }
+document.querySelectorAll('[data-files-page-action]').forEach(button => {
+    button.addEventListener('click', () => {
+        if (sidebarPage !== 'files') return;
+        const group = button.getAttribute('data-files-page-group');
+        if (group !== 'running' && group !== 'expired') return;
+        const action = button.getAttribute('data-files-page-action');
+        const offset = action === 'next' ? 1 : action === 'previous' ? -1 : 0;
+        if (!offset) return;
+        containerFilesPagination = {
+            ...containerFilesPagination,
+            [group]: Math.max(1, containerFilesPagination[group] + offset),
+        };
+        writeContainerFilesPagination();
+        applyServiceSearch();
+    });
+});
 const armConfirmation = (actionButton, expiresAt) => {
     const key = getConfirmationKey(actionButton);
     const originalHtml = actionButton.innerHTML;

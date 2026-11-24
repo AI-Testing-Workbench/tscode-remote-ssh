@@ -784,14 +784,15 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                     await this.connectContainer(serviceId);
                     return;
                 case 'copyServiceId': {
-                    const id = this.pageMode === 'files'
+                    const isFilesPage = this.pageMode === 'files';
+                    const id = isFilesPage
                         ? this.containerFiles.containers.find(item => item.service_id === serviceId)?.service_id
                         : this.findContainer(serviceId)?.serviceId;
                     if (!id) {
                         throw new Error('无法复制服务 ID');
                     }
                     await vscode.env.clipboard.writeText(id);
-                    if (this.isActiveView(context)) {
+                    if (this.isActiveView(context) && !isFilesPage) {
                         void vscode.window.showInformationMessage('云端沙箱标识码已复制，请按需联系支持人员获取帮助');
                     }
                     return;
@@ -1565,7 +1566,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     }
 }
 
-type SidebarIcon = 'admin' | 'bookOpen' | 'close' | 'config' | 'connect' | 'cloud' | 'cloudAdd' | 'copy' | 'delete' | 'disconnect' | 'external' | 'files' | 'refresh' | 'restart' | 'search' | 'warning';
+type SidebarIcon = 'admin' | 'bookOpen' | 'close' | 'config' | 'connect' | 'cloud' | 'cloudAdd' | 'copy' | 'delete' | 'disconnect' | 'external' | 'files' | 'refresh' | 'restart' | 'return' | 'search' | 'warning';
 
 const CLOUD_ICON_PATH = '<path d="M7.5 18.5h9a4 4 0 0 0 .7-7.94A5.5 5.5 0 0 0 6.58 9.1 3.75 3.75 0 0 0 7.5 18.5Z"/>';
 
@@ -1655,6 +1656,7 @@ const SIDEBAR_ICONS: Record<SidebarIcon, string> = {
     files: '<path d="M6 3h8l4 4v14H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h5M8 13h8M8 17h8"/>',
     refresh: '<path d="M20 11a8 8 0 0 0-14.9-3M5 4v4h4M4 13a8 8 0 0 0 14.9 3M19 20v-4h-4"/>',
     restart: '<path d="M20 11a8 8 0 0 0-14.9-3M5 4v4h4M4 13a8 8 0 0 0 14.9 3"/><path d="M19 16v4h-4"/>',
+    return: '<path d="m9 14-5-5 5-5"/><path d="M4 9h8a7 7 0 0 1 7 7v2"/>',
     search: '<circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.5 4.5"/>',
     warning: '<path d="m12 4 8 15H4Z"/><path d="M12 9v4M12 16h.01"/>',
 };
@@ -1735,8 +1737,8 @@ function renderContainerFilesHtml(
         const expired = state.containers.filter(container => container.status.toLowerCase() === 'expired');
         content = `${state.error ? `<div class="container-files-error" role="alert">${escapeHtml(state.error)}</div>` : ''}
             <div class="container-files-groups">
-                <section class="container-files-group"><h2>运行中<span>${running.length}</span></h2>${running.map(container => renderContainerFileCard(container, activeActions)).join('')}</section>
-                <section class="container-files-group"><h2>已过期<span>${expired.length}</span></h2>${expired.map(container => renderContainerFileCard(container, activeActions)).join('')}</section>
+                ${renderContainerFileGroup('运行中', 'running', running, activeActions)}
+                ${renderContainerFileGroup('已过期', 'expired', expired, activeActions)}
             </div>
             <div class="empty-state" data-search-empty hidden>当前没有有效的产物共享链接</div>`;
     }
@@ -1767,15 +1769,15 @@ function renderSidebarToolbar(
     const configButton = showAdmin
         ? renderToolbarButton('openConfig', '打开配置文件', 'config', false, findActiveAction(activeActions, 'openConfig'))
         : '';
-    const createButton = showCreate || isFilesPage
-        ? renderToolbarButton('create', '创建新的服务', 'cloudAdd', isFilesPage || !showCreate, findActiveAction(activeActions, 'create'))
+    const createButton = showCreate
+        ? renderToolbarButton('create', '创建新的服务', 'cloudAdd', false, findActiveAction(activeActions, 'create'))
         : '';
     const searchLabel = isFilesPage ? '搜索产物链接' : '搜索您的服务';
     const searchButton = `<button class="icon-button icon-button-search" data-search-action="open" title="${searchLabel}" aria-label="${searchLabel}" aria-expanded="false">${renderIcon('search')}</button>`;
     const filesButton = renderToolbarButton(
         isFilesPage ? 'returnToServices' : 'toggleContainerFiles',
         isFilesPage ? '返回' : '产物共享链接',
-        'files',
+        isFilesPage ? 'return' : 'files',
         false,
         findActiveAction(activeActions, isFilesPage ? 'returnToServices' : 'toggleContainerFiles'),
     );
@@ -1783,11 +1785,24 @@ function renderSidebarToolbar(
         'clearExpired',
         '清空过期条目',
         'delete',
-        isFilesPage || !hasExpiredLocalContainers,
+        !hasExpiredLocalContainers,
         findActiveAction(activeActions, 'clearExpired'),
     );
     const refreshButton = renderToolbarButton('refresh', '刷新页面', 'refresh', false, findActiveAction(activeActions, 'refresh'));
-    return `<div class="toolbar-actions" role="toolbar">${adminButton}${configButton}${createButton}${filesButton}${searchButton}${clearExpiredButton}${refreshButton}</div>`;
+    const toolbarButtons: Array<{ html: string; showOnFilesPage?: boolean }> = [
+        { html: adminButton, showOnFilesPage: true },
+        { html: configButton, showOnFilesPage: true },
+        { html: createButton },
+        { html: filesButton, showOnFilesPage: true },
+        { html: searchButton, showOnFilesPage: true },
+        { html: clearExpiredButton },
+        { html: refreshButton, showOnFilesPage: true },
+    ];
+    const renderedButtons = toolbarButtons
+        .filter(button => button.html && (!isFilesPage || button.showOnFilesPage === true))
+        .map(button => button.html)
+        .join('');
+    return `<div class="toolbar-actions" role="toolbar">${renderedButtons}</div>`;
 }
 
 function renderSidebarSearch(pageMode: SidebarPageMode): string {
@@ -1796,6 +1811,30 @@ function renderSidebarSearch(pageMode: SidebarPageMode): string {
         ? '输入云端沙箱服务 ID'
         : '输入云端沙箱名称或者服务 ID';
     return `<div class="service-search" data-search-panel role="search" hidden><input type="text" data-search-input aria-label="${label}" placeholder="${placeholder}"><button class="search-close" data-search-action="close" type="button" title="关闭" aria-label="关闭">${renderIcon('close')}</button></div>`;
+}
+
+function renderContainerFileGroup(
+    label: string,
+    pageGroup: 'running' | 'expired',
+    containers: SidebarFileContainer[],
+    activeActions: ReadonlyMap<string, SidebarActionState>,
+): string {
+    const safeLabel = escapeHtml(label);
+    return `<section class="container-files-group">
+        <h2>${safeLabel}<span>${containers.length}</span></h2>
+        <div class="file-container-table" role="table" aria-label="${safeLabel}产物" data-files-table="${pageGroup}">
+            <div class="file-container-table-header" role="row">
+                <span class="file-table-service-header" role="columnheader">服务</span>
+                <span class="file-table-share-header" role="columnheader">产物共享链接</span>
+            </div>
+            ${containers.map(container => renderContainerFileCard(container, activeActions)).join('')}
+        </div>
+        <nav class="file-table-pagination" data-files-pagination="${pageGroup}" aria-label="${safeLabel}分页" hidden>
+            <button type="button" data-files-page-action="previous" data-files-page-group="${pageGroup}" aria-label="上一页" disabled>上一页</button>
+            <span data-files-page-label="${pageGroup}" aria-live="polite">第 1 / 1 页</span>
+            <button type="button" data-files-page-action="next" data-files-page-group="${pageGroup}" aria-label="下一页" disabled>下一页</button>
+        </nav>
+    </section>`;
 }
 
 function renderContainerFileCard(container: SidebarFileContainer, activeActions: ReadonlyMap<string, SidebarActionState>): string {
@@ -1813,6 +1852,9 @@ function renderContainerFileCard(container: SidebarFileContainer, activeActions:
             ? `<div class="expiration-status ${expirationDisplay.className}">${escapeHtml(expirationDisplay.label)}</div>`
             : '';
     }
+    const expirationRow = expiration
+        ? `<div class="file-expiration-row" role="row"><div class="file-expiration-cell" role="cell" aria-colspan="2">${expiration}</div></div>`
+        : '';
     const fileShareDisabled = !container.file_share_url.trim();
     const serviceId = escapeHtml(container.service_id);
     const copyAction = findActiveAction(activeActions, 'copyServiceId', container.service_id);
@@ -1822,22 +1864,24 @@ function renderContainerFileCard(container: SidebarFileContainer, activeActions:
         container.type,
         container.service_id
     ].join(' ');
-    return `<article class="container-card file-container-card" data-service-id="${serviceId}" data-search-service-id="${serviceId}" data-search-host="${escapeHtml(container.displayName)}" data-search-name="${escapeHtml(container.displayName)}" data-search-extra="${escapeHtml(searchText)}">
-        <div class="service-heading">
-            <div class="service-name-row">
-                <strong class="service-name">${escapeHtml(container.displayName)}</strong>
-                <button class="service-copy-button${copyAction ? ' is-loading' : ''}" data-action="copyServiceId" data-service-id="${serviceId}" title="复制云端沙箱标识码" ${renderActionStateAttributes(false, copyAction)}>${renderIcon('copy')}</button>
+    return `<article class="container-card file-container-card" data-service-id="${serviceId}" data-search-service-id="${serviceId}" data-search-host="${escapeHtml(container.displayName)}" data-search-name="${escapeHtml(container.displayName)}" data-search-extra="${escapeHtml(searchText)}" role="rowgroup">
+        <div class="file-container-main-row" role="row">
+            <div class="service-heading file-service-cell" role="cell">
+                <div class="service-name-row">
+                    <strong class="service-name" title="${escapeHtml(container.displayName)}">${escapeHtml(container.displayName)}</strong>
+                    <button class="service-copy-button${copyAction ? ' is-loading' : ''}" data-action="copyServiceId" data-service-id="${serviceId}" title="复制云端沙箱标识码" ${renderActionStateAttributes(false, copyAction)}>${renderIcon('copy')}</button>
+                </div>
+                <div class="service-status">
+                    ${renderTypeBadge(container.type)}
+                    <span class="status-dot ${statusClass}"></span>
+                    <span class="status-label">${escapeHtml(statusLabel)}</span>
+                </div>
             </div>
-            <div class="service-status">
-                ${renderTypeBadge(container.type)}
-                <span class="status-dot ${statusClass}"></span>
-                <span class="status-label">${escapeHtml(statusLabel)}</span>
+            <div class="file-card-actions" role="cell">
+                <button class="action-button file-share-button${shareAction ? ' is-loading' : ''}" data-action="openContainerFileShare" data-service-id="${serviceId}" ${renderActionStateAttributes(fileShareDisabled, shareAction)}>${renderIcon('external')}打开</button>
             </div>
         </div>
-        <div class="card-actions file-card-actions">
-            <button class="action-button file-share-button${shareAction ? ' is-loading' : ''}" data-action="openContainerFileShare" data-service-id="${serviceId}" ${renderActionStateAttributes(fileShareDisabled, shareAction)}>${renderIcon('external')}产物共享链接</button>
-        </div>
-        ${expiration}
+        ${expirationRow}
     </article>`;
 }
 
@@ -2165,14 +2209,31 @@ function renderDocument(body: string): string {
         .search-close .icon { width: 16px; height: 16px; }
         .container-list { display: flex; flex-direction: column; gap: 12px; }
         .container-files-groups { display: grid; gap: 16px; }
-        .container-files-group { display: grid; gap: 12px; }
+        .container-files-group { display: grid; gap: 8px; min-width: 0; }
         .container-files-group > h2 { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--on-surface-variant); font-size: 12px; font-weight: 700; }
         .container-files-group > h2 span { min-width: 20px; padding: 0 5px; border-radius: 999px; background: var(--surface-container-high); text-align: center; }
-        .file-card-actions { justify-content: flex-start; }
+        .file-container-table { display: grid; min-width: 0; }
+        .file-container-table-header, .file-container-main-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-width: 0; }
+        .file-container-table-header { padding: 0 10px 4px; color: var(--on-surface-variant); font-size: 10px; font-weight: 700; }
+        .file-table-share-header { justify-self: center; }
+        .file-container-table .file-container-card { padding: 0; border: 0; border-top: 1px solid var(--outline); border-radius: 0; background: transparent; box-shadow: none; }
+        .file-container-main-row { padding: 10px; }
+        .file-service-cell { min-width: 0; }
+        .file-expiration-row { display: grid; justify-items: center; padding: 0 12px 10px; }
+        .file-expiration-cell { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: center; }
+        .file-expiration-cell .expiration-status { margin-top: 0; text-align: center; }
+        .file-container-card .service-name-row { gap: 4px; min-width: 0; }
+        .file-container-card .service-name { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; overflow-wrap: normal; text-overflow: ellipsis; white-space: nowrap; }
+        .file-container-card .service-copy-button { margin-left: 0; }
+        .file-card-actions { display: flex; align-items: center; justify-content: center; min-width: 0; }
         .file-card-actions .file-share-button { min-height: 30px; flex: 0 0 auto; padding: 0 12px; border: 1px solid var(--primary); border-radius: 999px; color: var(--primary); background: transparent; }
         .file-card-actions .file-share-button:hover { border-color: var(--primary); color: var(--primary); background: var(--surface-container-high); }
         .file-card-actions .file-share-button:disabled { border-color: var(--outline); color: var(--on-surface-variant); background: transparent; }
         .file-card-actions .file-share-button.is-loading::after { border-color: var(--primary); border-top-color: transparent; }
+        .file-table-pagination { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 8px 0 2px; color: var(--on-surface-variant); font-size: 11px; }
+        .file-table-pagination[hidden] { display: none; }
+        .file-table-pagination button { min-height: 28px; padding: 0 9px; border: 1px solid var(--outline); border-radius: 7px; color: var(--on-surface); background: var(--surface-container); font: inherit; }
+        .file-table-pagination button:disabled { opacity: .5; cursor: default; }
         .container-files-message { display: flex; align-items: center; flex-direction: column; gap: 10px; padding: 24px 16px; border: 1px solid var(--outline); border-radius: 12px; color: var(--error); text-align: center; }
         .container-files-message p { margin: 0; overflow-wrap: anywhere; }
         .container-files-error { margin-bottom: 12px; padding: 9px 11px; border-radius: 8px; color: var(--error); background: var(--surface-container-high); overflow-wrap: anywhere; font-size: 12px; }

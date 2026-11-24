@@ -172,6 +172,7 @@ interface TestElement {
     hidden: boolean;
     focused: boolean;
     textContent: string;
+    querySelectorAll(selector: string): TestElement[];
     addEventListener(type: string, listener: (event: TestEvent) => void): void;
     fire(type: string, key?: string): TestEvent;
     focus(): void;
@@ -228,6 +229,8 @@ function createSearchHarness(
         'data-search-name': service.name,
         'data-search-extra': service.searchExtra ?? '',
     }));
+    const filesTable = createTestElement({ 'data-files-table': 'running' });
+    filesTable.querySelectorAll = selector => selector === '.container-card[data-service-id]' ? cards : [];
     const searchButtons = [openButton, closeButton];
     const document = {
         querySelector: (selector: string): TestElement | undefined => ({
@@ -240,6 +243,9 @@ function createSearchHarness(
             '[data-search-action="open"]': openButton,
         }[selector]),
         querySelectorAll: (selector: string): TestElement[] => {
+            if (selector === '[data-files-table]') {
+                return pageMode === 'files' ? [filesTable] : [];
+            }
             if (selector === '[data-search-action]') {
                 return searchButtons;
             }
@@ -276,6 +282,7 @@ function createTestElement(attributes: Record<string, string>): TestElement {
         hidden: false,
         focused: false,
         textContent: attributes['data-empty-message'] ?? '',
+        querySelectorAll: () => [],
         addEventListener: (type, listener) => listeners.set(type, listener),
         fire: (type, key) => {
             const event: TestEvent = {
