@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     ADMIN_OPERATOR_USER_ID_HEADER,
     buildMultipartBody,
+    DEFAULT_ADMIN_CONTAINER_LIST_TIMEOUT_MS,
     DEFAULT_LIFECYCLE_TIMEOUT_MS,
     DEFAULT_LONG_RUNNING_TIMEOUT_MS,
     DEFAULT_REST_TIMEOUT_MS,
@@ -141,6 +142,8 @@ describe('RestClient', () => {
         expect(requests[8].timeoutMs).toBe(DEFAULT_LONG_RUNNING_TIMEOUT_MS);
         expect(requests[9].timeoutMs).toBe(DEFAULT_REST_TIMEOUT_MS);
         expect(requests[15].timeoutMs).toBe(DEFAULT_LONG_RUNNING_TIMEOUT_MS);
+        expect(requests[16].timeoutMs).toBe(DEFAULT_ADMIN_CONTAINER_LIST_TIMEOUT_MS);
+        expect(requests[17].timeoutMs).toBe(DEFAULT_REST_TIMEOUT_MS);
         expect(requests[4].timeoutMs).toBe(DEFAULT_LIFECYCLE_TIMEOUT_MS);
         expect(requests[5].timeoutMs).toBe(DEFAULT_LIFECYCLE_TIMEOUT_MS);
         expect(requests[21].timeoutMs).toBe(DEFAULT_LIFECYCLE_TIMEOUT_MS);

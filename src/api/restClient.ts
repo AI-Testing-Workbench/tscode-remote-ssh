@@ -49,6 +49,7 @@ import {
 export const DEFAULT_REST_TIMEOUT_MS = 15_000;
 export const DEFAULT_LIFECYCLE_TIMEOUT_MS = 60_000;
 export const DEFAULT_LONG_RUNNING_TIMEOUT_MS = 20 * 60_000;
+export const DEFAULT_ADMIN_CONTAINER_LIST_TIMEOUT_MS = 60_000;
 export const OPERATOR_USER_ID_HEADER = 'X-Operator-User-ID';
 export const ADMIN_OPERATOR_USER_ID_HEADER = OPERATOR_USER_ID_HEADER;
 
@@ -419,7 +420,9 @@ export class RestClient {
                 jsonBody: request,
                 timeoutMs: DEFAULT_LONG_RUNNING_TIMEOUT_MS,
             }),
-            listContainers: () => this.requestJson<AdminContainerListResponse>('GET', '/admin/containers'),
+            listContainers: () => this.requestJson<AdminContainerListResponse>('GET', '/admin/containers', {
+                timeoutMs: DEFAULT_ADMIN_CONTAINER_LIST_TIMEOUT_MS,
+            }),
             listOrphanContainers: () => this.requestJson<OrphanContainerListResponse>('GET', '/admin/containers/orphans'),
             deleteOrphanContainers: request => this.requestNoContent('POST', '/admin/containers/orphans/delete', { jsonBody: request }),
             getContainer: serviceId => this.requestJson<AdminContainerResponse>('GET', this.servicePath('/admin/containers', serviceId)),
