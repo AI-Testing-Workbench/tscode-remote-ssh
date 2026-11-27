@@ -59,9 +59,8 @@ describe('AdminPanel', () => {
         expect(adminApiFactory).toHaveBeenCalledOnce();
         expect(adminApi.listImages).toHaveBeenCalledOnce();
         expect(adminApi.getDefaultImage).toHaveBeenCalledWith('testagent_cloud');
-        expect(adminApi.getDefaultImage).toHaveBeenCalledWith('evaluation_cloud');
         expect(adminApi.getDefaultImage).toHaveBeenCalledWith('autotest_cloud');
-        expect(adminApi.getDefaultImage).toHaveBeenCalledTimes(3);
+        expect(adminApi.getDefaultImage).toHaveBeenCalledTimes(2);
         expect(adminApi.listContainers).toHaveBeenCalledOnce();
         expect(adminApi.listOrphanContainers).toHaveBeenCalledOnce();
         expect(adminApi.getState).toHaveBeenCalledOnce();
@@ -751,10 +750,9 @@ describe('AdminPanel', () => {
 
     it('uses concise create type options while keeping filtering and card labels aligned', () => {
         const types = [
-            ['testagent_cloud', '默认镜像'],
-            ['testagent_cloud_chrome', '浏览器执行镜像'],
-            ['evaluation_cloud', '测评镜像'],
-            ['autotest_cloud', '自动化跑批镜像'],
+            ['testagent_cloud', '默认镜像', 'TestAgent'],
+            ['testagent_cloud_chrome', '浏览器执行镜像', '浏览器执行'],
+            ['autotest_cloud', '自动化跑批镜像', '自动化跑批'],
         ] as const;
         const html = renderAdminPage({
             status: 'ready',
@@ -762,7 +760,11 @@ describe('AdminPanel', () => {
             search: '',
             images: [],
             defaultImages: createDefaultImages(null, null),
-            containers: types.map(([type]) => ({ ...sampleContainer(), type })),
+            containers: [
+                ...types.map(([type]) => ({ ...sampleContainer(), type })),
+                { ...sampleContainer(), type: 'evaluation_cloud' },
+                { ...sampleContainer(), type: 'future_container_type' },
+            ],
             orphanContainerIds: [],
             whitelistUsers: [],
             adminUsers: [],
@@ -773,20 +775,21 @@ describe('AdminPanel', () => {
         const typeOptionMatches = [...typeOptions.matchAll(/<option value="([^"]+)"[^>]*>([^<]+)<\/option>/g)];
 
         expect(typeOptionMatches.map(match => [match[1], match[2]])).toEqual([
-            ['testagent_cloud', 'TestAgent'],
-            ['testagent_cloud_chrome', '浏览器执行'],
-            ['evaluation_cloud', '测评'],
-            ['autotest_cloud', '自动化跑批'],
+            ...types.map(([type, , optionLabel]) => [type, optionLabel]),
         ]);
         expect([...typeFilter.matchAll(/<option value="([^"]+)"/g)].map(match => match[1])).toEqual(['all', ...types.map(([type]) => type)]);
-        expect(badgeMatches.map(match => [match[1], match[2]])).toEqual(types.map(([type, label]) => [type, label]));
+        expect(badgeMatches.map(match => [match[1], match[2]])).toEqual([
+            ...types.map(([type, label]) => [type, label]),
+            ['evaluation_cloud', '未知类型'],
+            ['future_container_type', '未知类型'],
+        ]);
         expect(html).toContain('.container-type-badge[data-container-type="testagent_cloud"], .default-type-tag[data-container-type="testagent_cloud"] { color: var(--vscode-textLink-foreground, #8ab4f8); }');
         expect(html).toContain('.container-type-badge[data-container-type="testagent_cloud_chrome"], .default-type-tag[data-container-type="testagent_cloud_chrome"] { color: var(--vscode-testing-iconPassed, #3fb950); }');
-        expect(html).toContain('.container-type-badge[data-container-type="evaluation_cloud"], .default-type-tag[data-container-type="evaluation_cloud"] { color: var(--vscode-descriptionForeground, #a0a0a0); }');
+        expect(html).not.toContain('.container-type-badge[data-container-type="evaluation_cloud"]');
         expect(html).toContain('.container-type-badge[data-container-type="autotest_cloud"], .default-type-tag[data-container-type="autotest_cloud"] { color: var(--vscode-charts-yellow, #e5c07b); }');
     });
 
-    it('renders three logical default-image groups and one shared browser default action', () => {
+    it('renders two default-image groups in a parallel layout and keeps the browser default shared', () => {
         const image = {
             id: 'image-default',
             full_name: 'registry.test:5000/team/default:v1',
@@ -802,7 +805,7 @@ describe('AdminPanel', () => {
             activeTab: 'images',
             search: '',
             images: [image],
-            defaultImages: createDefaultImages(image.full_name, 'registry.test:5000/autotest/default:v1', 'registry.test:5000/evaluation/default:v1'),
+            defaultImages: createDefaultImages(image.full_name, 'registry.test:5000/autotest/default:v1'),
             containers: [],
             orphanContainerIds: [],
             whitelistUsers: [],
@@ -811,17 +814,14 @@ describe('AdminPanel', () => {
         const groups = [...html.matchAll(/<div class="stat-card default-banner[^"]*" data-patch-key="default-image:[^"]*" data-default-image-type="([^"]+)"/g)].map(match => match[1]);
         const actions = [...html.matchAll(/data-action="(?:set|unset)DefaultImage"[^>]*data-type="([^"]+)"/g)].map(match => match[1]);
 
-        expect(groups).toEqual(['testagent_cloud', 'evaluation_cloud', 'autotest_cloud']);
-        expect(actions).toEqual(['testagent_cloud', 'evaluation_cloud', 'autotest_cloud']);
+        expect(groups).toEqual(['testagent_cloud', 'autotest_cloud']);
+        expect(actions).toEqual(['testagent_cloud', 'autotest_cloud']);
         expect(html).toContain('默认镜像');
         expect(html).not.toContain('data-default-image-type="testagent_cloud_chrome"');
         expect(html).not.toContain('data-type="testagent_cloud_chrome"');
-        expect(html).toContain('.default-banners { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));');
-        expect(html).toContain('.default-banner[data-default-image-type="autotest_cloud"] { grid-column: 1 / -1; }');
-        expect(html).toContain('.default-banner[data-default-image-type="autotest_cloud"] { grid-column: auto; }');
-        expect(html.indexOf('.default-banners { grid-template-columns: 1fr; }')).toBeGreaterThan(
-            html.indexOf('.default-banner[data-default-image-type="autotest_cloud"] { grid-column: 1 / -1; }'),
-        );
+        expect(html).not.toContain('evaluation_cloud');
+        expect(html).toContain('.default-banners { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));');
+        expect(html).not.toContain('.default-banner[data-default-image-type=');
     });
 
     it('renders the compact overview, missing-image marker, collapsible forms, and container terminology', () => {
@@ -830,7 +830,7 @@ describe('AdminPanel', () => {
             activeTab: 'containers',
             search: '',
             images: [],
-            defaultImages: createDefaultImages('registry.test:5000/testagent/missing:v1', 'registry.test:5000/autotest/missing:v1', 'registry.test:5000/evaluation/missing:v1'),
+            defaultImages: createDefaultImages('registry.test:5000/testagent/missing:v1', 'registry.test:5000/autotest/missing:v1'),
             containers: [],
             orphanContainerIds: ['orphan-container-1', 'orphan-container-2'],
             stats: {
@@ -892,7 +892,6 @@ describe('AdminPanel', () => {
         expect(html.indexOf('data-field="skip_git"')).toBeLessThan(html.indexOf('data-field="disable_testagent_auto_start"'));
         expect(html.indexOf('data-field="disable_testagent_auto_start"')).toBeLessThan(html.indexOf('data-action="createContainer"'));
         expect(html).toContain('data-default-image-type="testagent_cloud"');
-        expect(html).toContain('data-default-image-type="evaluation_cloud"');
         expect(html).toContain('data-default-image-type="autotest_cloud"');
         expect(html).toContain('默认镜像');
         expect(html).toContain('data-field="auto_test_id" data-persist-key="create.auto_test_id"');
@@ -903,7 +902,7 @@ describe('AdminPanel', () => {
         expect(html).toContain('.task-fields-row { grid-template-columns: 1fr; }');
         expect(html).toContain('data-field="type" data-persist-key="create.type"');
         expect(html).toContain('value="testagent_cloud_chrome"');
-        expect(html).toContain('value="evaluation_cloud"');
+        expect(html).not.toContain('value="evaluation_cloud"');
         expect(html).toContain('data-field="gitee_repository" data-persist-key="create.gitee_repository" type="text" placeholder="XXX" disabled');
         expect(html).toContain('placeholder="完整的 https://XXX"');
         expect(html).toContain('placeholder="https://XXX 前缀"');
@@ -1261,6 +1260,42 @@ describe('AdminPanel', () => {
         });
     });
 
+    it('uses unknown type labels for unrecognized upstream image and container types', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        vi.mocked(adminApi.getDefaultImage).mockImplementation(async type => ({
+            type: type === 'testagent_cloud' ? 'future_image_type' : type,
+            full_name: 'registry.test:5000/testagent/app:v1',
+        }));
+        vi.mocked(adminApi.listImages).mockResolvedValue({
+            images: [{
+                id: 'image-with-unknown-type',
+                full_name: 'registry.test:5000/testagent/app:v1',
+                registry: 'registry.test:5000',
+                namespace: 'testagent',
+                name: 'app',
+                version: 'v1',
+                size: 1024,
+                status: 'ready',
+            }],
+        });
+        vi.mocked(adminApi.listContainers).mockResolvedValue({
+            containers: [{ ...sampleContainer(), type: 'future_container_type' }],
+        });
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+
+        const imageHtml = panel.webview.html;
+        expect(imageHtml).toContain('<span class="default-label">未知类型</span>');
+        expect(imageHtml).toContain('data-container-type="future_image_type">默认·未知类型</span>');
+
+        await send(panel, { command: 'selectTab', tab: 'containers' });
+        const containerHtml = panel.webview.html;
+        expect(containerHtml).toContain('data-container-type="future_container_type">未知类型</span>');
+    });
+
     it('renders the artifact action between logs and connect and disables missing links', () => {
         const baseState: AdminPanelState = {
             status: 'ready',
@@ -1326,7 +1361,7 @@ describe('AdminPanel', () => {
         expect(initializationPoller.initialize).toHaveBeenCalledOnce();
     });
 
-    it('forwards automation metadata, omits blank inherited fields, and preserves explicit image overrides', async () => {
+    it('forwards automation metadata, omits blank inherited fields, and rejects evaluation type creation', async () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
         const adminApi = createAdminApi();
@@ -1370,12 +1405,18 @@ describe('AdminPanel', () => {
             task_type: 'not-an-integer',
         });
 
-        expect(adminApi.createContainer).toHaveBeenNthCalledWith(2, {
-            user_id: 'user-6',
+        expect(adminApi.createContainer).toHaveBeenCalledOnce();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('请选择容器类型');
+
+        await send(panel, {
+            command: 'setDefaultImage',
+            fullName: 'registry.test:5000/evaluation/default:v1',
             type: 'evaluation_cloud',
-            skip_git: false,
-            image: 'registry.test:5000/evaluation/custom:v2',
         });
+        await send(panel, { command: 'unsetDefaultImage', type: 'evaluation_cloud' });
+
+        expect(adminApi.setDefaultImage).not.toHaveBeenCalled();
+        expect(adminApi.unsetDefaultImage).not.toHaveBeenCalled();
     });
 
     it('rejects non-integer automation task types before calling the service', async () => {
@@ -1767,7 +1808,7 @@ describe('AdminPanel', () => {
         await send(panel, { command: 'uploadImage', registry: 'registry.test:5000', namespace: 'testagent', autoPush: true });
         await send(panel, { command: 'pushImage', fullName: 'registry.test:5000/testagent/app:v1' });
         await send(panel, { command: 'setDefaultImage', fullName: 'registry.test:5000/testagent/app:v1', type: 'testagent_cloud' });
-        await send(panel, { command: 'unsetDefaultImage' });
+        await send(panel, { command: 'unsetDefaultImage', type: 'testagent_cloud' });
         await send(panel, { command: 'deleteImage', fullName: 'registry.test:5000/testagent/app:v1', alsoRegistry: false });
         await send(panel, { command: 'deleteImage', fullName: 'registry.test:5000/testagent/registry-sync:v2', alsoRegistry: true });
         await send(panel, {
@@ -2438,10 +2479,9 @@ function createAdminApi(): AdminRestApi {
     };
 }
 
-function createDefaultImages(testagentCloud: string | null, autotestCloud: string | null, evaluationCloud: string | null = null): AdminDefaultImage[] {
+function createDefaultImages(testagentCloud: string | null, autotestCloud: string | null): AdminDefaultImage[] {
     return [
         { type: 'testagent_cloud', fullName: testagentCloud },
-        { type: 'evaluation_cloud', fullName: evaluationCloud },
         { type: 'autotest_cloud', fullName: autotestCloud },
     ];
 }

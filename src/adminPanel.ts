@@ -6,8 +6,8 @@ import * as vscode from 'vscode';
 import type { Log } from './common/logger';
 import {
     AdminCreateContainerRequest,
+    ContainerCreationTypeValue,
     ContainerLimitRequest,
-    ContainerTypeValue,
     ExpirationRequest,
     ImageDeleteRequest,
     UploadImageFileInput,
@@ -511,7 +511,7 @@ export class AdminPanel implements vscode.Disposable {
                 });
                 return true;
             case 'unsetDefaultImage':
-                await adminApi.unsetDefaultImage(containerTypeOf(message.type));
+                await adminApi.unsetDefaultImage(requireContainerType(message.type));
                 return true;
             case 'deleteImage':
                 return this.deleteImage(adminApi, message, panel, generation);
@@ -1406,7 +1406,10 @@ async function loadAdminData(adminApi: AdminRestApi, logger?: PanelLogger): Prom
 async function loadDefaultImages(adminApi: AdminRestApi): Promise<AdminDefaultImage[]> {
     const pairs = await Promise.all(ADMIN_DEFAULT_IMAGE_GROUPS.map(async entry => {
         const response = await adminApi.getDefaultImage(entry.type);
-        return { type: entry.type, fullName: response.full_name ?? null };
+        return {
+            type: typeof response.type === 'string' && response.type.trim() ? response.type.trim() : entry.type,
+            fullName: response.full_name ?? null,
+        };
     }));
     return pairs;
 }
@@ -1519,7 +1522,7 @@ function hasAdminDataChanged(previous: AdminPanelState, next: AdminData): boolea
 }
 
 function toAdminCreateRequest(message: Record<string, unknown>): AdminCreateContainerRequest {
-    const type = containerTypeOf(message.type) ?? 'testagent_cloud';
+    const type = message.type === undefined ? 'testagent_cloud' : requireContainerType(message.type);
     const request: AdminCreateContainerRequest = {
         user_id: requireText(message.user_id, '用户 ID 不能为空'),
         type,
@@ -1658,7 +1661,7 @@ function requireText(value: unknown, message: string): string {
     return text;
 }
 
-function requireContainerType(value: unknown): ContainerTypeValue {
+function requireContainerType(value: unknown): ContainerCreationTypeValue {
     const type = containerTypeOf(value);
     if (!type) {
         throw new AdminPanelInputValidationError('请选择容器类型');

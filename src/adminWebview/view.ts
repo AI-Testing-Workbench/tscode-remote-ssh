@@ -2,7 +2,7 @@ import type {
     AdminContainerResponse,
     AdminStateResponse,
     ContainerLimitResponse,
-    ContainerTypeValue,
+    ContainerCreationTypeValue,
     ImageListItem,
 } from '../api/models';
 import { getFileBrowserFrameSource } from '../filebrowserBridge';
@@ -302,7 +302,7 @@ function renderImageRow(image: ImageListItem, defaultImages: AdminDefaultImage[]
     </article>`;
 }
 
-function defaultImageTypes(fullName: string, defaultImages: AdminDefaultImage[]): ContainerTypeValue[] {
+function defaultImageTypes(fullName: string, defaultImages: AdminDefaultImage[]): string[] {
     return defaultImages
         .filter(entry => entry.fullName === fullName)
         .map(entry => entry.type);
@@ -380,10 +380,9 @@ function renderContainersTab(
 }
 
 function renderContainerTypeOptions(): SelectOption[] {
-    const optionLabels: Record<ContainerTypeValue, string> = {
+    const optionLabels: Record<ContainerCreationTypeValue, string> = {
         testagent_cloud: 'TestAgent',
         testagent_cloud_chrome: '浏览器执行',
-        evaluation_cloud: '测评',
         autotest_cloud: '自动化跑批',
     };
     return ADMIN_CONTAINER_TYPES.map((entry, index) => ({
@@ -457,7 +456,7 @@ function imageSelectAttributes(images: ImageListItem[], defaultImages: AdminDefa
 function getDefaultImageHint(
     images: ImageListItem[],
     defaultImages: AdminDefaultImage[],
-    selectedType: ContainerTypeValue,
+    selectedType: ContainerCreationTypeValue,
 ): string {
     const imageType = defaultImageTypeForContainer(selectedType);
     const defaultRef = defaultImages.find(entry => entry.type === imageType)?.fullName;
@@ -580,7 +579,8 @@ function renderContainerRow(container: AdminContainerResponse, processing: boole
     const statusStyle = statusClass(status);
     const transitioning = isContainerTransitioning(status);
     const rowClasses = ['resource-row', 'container-row', 'searchable', `status-border-${statusStyle}`, deleted ? 'deleted-row' : ''].filter(Boolean).join(' ');
-    const connectDisabled = deleted || status === 'business_deleted' || status === 'processing' || processing || !container.endpoint?.trim();
+    const connectDisabled = deleted || status === 'business_deleted' || status === 'processing'
+        || processing || !container.endpoint?.trim();
     const artifactDisabled = !container.file_share_url?.trim();
     const lifecycle = deleted
         ? { label: '删除时间', value: formatDateTime(container.deleted_at) || '未删除' }
@@ -1131,19 +1131,13 @@ body.vscode-high-contrast { color-scheme: dark; }
 .empty-message { border-color: var(--outline-soft); background: var(--surface); }
 
 /* ---- 类型与批量检查 ---- */
-.default-banners { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.default-banners { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-bottom: 12px; }
 .default-banner { margin-bottom: 0; }
-.default-banner[data-default-image-type="autotest_cloud"] { grid-column: 1 / -1; }
-@media (max-width: 700px) {
-    .default-banners { grid-template-columns: 1fr; }
-    .default-banner[data-default-image-type="autotest_cloud"] { grid-column: auto; }
-}
 .default-banner { border-width: 1px; }
 .container-type-badge { border-style: dashed; color: var(--vscode-descriptionForeground, #4b454d); }
 .default-type-tag { color: var(--vscode-descriptionForeground, #4b454d); }
 .container-type-badge[data-container-type="testagent_cloud"], .default-type-tag[data-container-type="testagent_cloud"] { color: var(--vscode-textLink-foreground, #8ab4f8); }
 .container-type-badge[data-container-type="testagent_cloud_chrome"], .default-type-tag[data-container-type="testagent_cloud_chrome"] { color: var(--vscode-testing-iconPassed, #3fb950); }
-.container-type-badge[data-container-type="evaluation_cloud"], .default-type-tag[data-container-type="evaluation_cloud"] { color: var(--vscode-descriptionForeground, #a0a0a0); }
 .container-type-badge[data-container-type="autotest_cloud"], .default-type-tag[data-container-type="autotest_cloud"] { color: var(--vscode-charts-yellow, #e5c07b); }
 .form-row.type-image-row .select-wrap { width: 100%; }
 .volume-panel { min-width: 0; }

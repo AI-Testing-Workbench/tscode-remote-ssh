@@ -182,7 +182,7 @@ describe('public user container API', () => {
     it('forwards each supported container type and source creation options', async () => {
         const userApi = createUserApi();
         const api = createApi(userApi);
-        const types = ['testagent_cloud', 'testagent_cloud_chrome', 'evaluation_cloud', 'autotest_cloud'] as const;
+        const types = ['testagent_cloud', 'testagent_cloud_chrome', 'autotest_cloud'] as const;
 
         for (const [index, type] of types.entries()) {
             await api.createContainer({
@@ -201,6 +201,18 @@ describe('public user container API', () => {
                 skip_git: true,
             })),
         );
+    });
+
+    it('rejects evaluation type creation before contacting the service', async () => {
+        const userApi = createUserApi();
+        const api = createApi(userApi);
+
+        await expect(api.createContainer({
+            plugin_id: 'example.plugin',
+            type: 'evaluation_cloud',
+        } as never)).rejects.toMatchObject({ code: PUBLIC_API_ERROR_CODES.INVALID_ARGUMENT });
+
+        expect(userApi.createContainer).not.toHaveBeenCalled();
     });
 
     it('returns automation metadata from the final initialization status', async () => {

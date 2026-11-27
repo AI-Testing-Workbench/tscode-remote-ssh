@@ -24,6 +24,7 @@ import {
     ServiceIdsResponse,
     AdminCheckResponse,
     FileSyncResult,
+    isContainerCreationTypeValue,
     PublicContainerCallback,
     PublicCreateContainerCallbacks,
     PublicFileSyncConflict,
@@ -202,6 +203,9 @@ export function createPublicUserContainerApi(
         createOptions?: PublicCreateContainerOptions,
     ): Promise<CreateContainerResponse> => {
         assertObject(request, '请求必须是对象');
+        if (request.type !== undefined && !isContainerCreationTypeValue(request.type)) {
+            throw new PublicApiError('request', PUBLIC_API_ERROR_CODES.INVALID_ARGUMENT, '不支持的容器类型');
+        }
         const pluginId = normalizePluginId(request.plugin_id);
         const callbacks = normalizeCallbacks(request.callbacks);
         const { userId, userApi } = await prepareUserRequest();

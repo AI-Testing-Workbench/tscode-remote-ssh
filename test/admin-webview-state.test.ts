@@ -338,7 +338,6 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     containerType.options.push(
         { value: 'testagent_cloud' },
         { value: 'testagent_cloud_chrome' },
-        { value: 'evaluation_cloud' },
         { value: 'autotest_cloud' },
     );
     const imageWrapper = new FakeElement('span', { 'data-custom-select': '', class: 'custom-select' });
@@ -347,7 +346,6 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     const submitLabel = new FakeElement('span', { 'data-create-submit-label': '' });
     const defaultImages = {
         testagent_cloud: 'image-1',
-        evaluation_cloud: 'image-3',
         autotest_cloud: 'image-2',
     };
     const image = new FakeElement('select', {
@@ -682,21 +680,14 @@ describe('Admin Webview state', () => {
         expect(form.image.value).toBe('image-2');
         expect(runtime.getState().editedFields).not.toHaveProperty('create.image');
 
-        const evaluation = createFormDocument();
-        const evaluationRuntime = runScript(evaluation.document, {});
-        evaluation.containerType.value = 'evaluation_cloud';
-        evaluation.document.dispatch('change', evaluation.containerType);
-        expect(evaluation.image.value).toBe('image-3');
-        expect(evaluationRuntime.getState().editedFields).not.toHaveProperty('create.image');
-
-        form.image.value = 'image-1';
+        form.image.value = 'image-3';
         form.document.dispatch('change', form.image);
         expect(runtime.getState().editedFields).toMatchObject({ 'create.image': true });
         expect(form.defaultImageHint.textContent).toBe('');
 
-        form.containerType.value = 'evaluation_cloud';
+        form.containerType.value = 'testagent_cloud_chrome';
         form.document.dispatch('change', form.containerType);
-        expect(form.image.value).toBe('image-1');
+        expect(form.image.value).toBe('image-3');
         expect(runtime.getState().editedFields).toMatchObject({ 'create.image': true });
     });
 
@@ -704,7 +695,6 @@ describe('Admin Webview state', () => {
         const form = createFormDocument();
         form.image.setAttribute('data-default-images', JSON.stringify({
             testagent_cloud: '',
-            evaluation_cloud: '',
             autotest_cloud: '',
         }));
         form.image.setAttribute('data-default-value', 'image-2');
@@ -722,7 +712,6 @@ describe('Admin Webview state', () => {
         const noDefault = createFormDocument();
         noDefault.image.setAttribute('data-default-images', JSON.stringify({
             testagent_cloud: '',
-            evaluation_cloud: '',
             autotest_cloud: '',
         }));
         noDefault.image.setAttribute('data-default-value', '');
@@ -734,7 +723,6 @@ describe('Admin Webview state', () => {
         const missingDefault = createFormDocument();
         missingDefault.image.setAttribute('data-default-images', JSON.stringify({
             testagent_cloud: 'missing-image',
-            evaluation_cloud: '',
             autotest_cloud: '',
         }));
         missingDefault.image.setAttribute('data-default-value', 'missing-image');

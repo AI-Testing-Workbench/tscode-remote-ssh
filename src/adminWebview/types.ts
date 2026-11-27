@@ -2,7 +2,6 @@ import type {
     AdminContainerResponse,
     AdminStateResponse,
     ContainerLimitResponse,
-    ContainerTypeValue,
     ImageListItem,
 } from '../api/models';
 
@@ -21,7 +20,7 @@ export interface AdminVolumeState {
 }
 
 export interface AdminDefaultImage {
-    type: ContainerTypeValue;
+    type: string;
     fullName: string | null;
 }
 

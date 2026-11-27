@@ -1984,19 +1984,15 @@ function renderTypeBadge(containerType: string | null | undefined): string {
             label = '浏览器执行镜像';
             variant = 'chrome';
             break;
-        case 'evaluation_cloud':
-            label = '测评镜像';
-            variant = 'evaluation';
-            break;
         case 'autotest_cloud':
             label = '自动化跑批镜像';
             variant = 'autotest';
             break;
         default:
-            label = containerType;
+            label = '未知类型';
             variant = 'unknown';
     }
-    return `<span class="type-badge type-badge-${variant}" title="${escapeHtml(containerType)}">${escapeHtml(label)}</span>`;
+    return `<span class="type-badge type-badge-${variant}" title="${escapeHtml(variant === 'unknown' ? '未知类型' : containerType)}">${escapeHtml(label)}</span>`;
 }
 
 function renderSandboxAccess(
@@ -2262,7 +2258,6 @@ function renderDocument(body: string): string {
         .type-badge { padding: 1px 7px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; line-height: 1.5; white-space: nowrap; }
         .type-badge-testagent { color: var(--vscode-textLink-foreground, #8ab4f8); }
         .type-badge-chrome { color: var(--vscode-testing-iconPassed, #3fb950); }
-        .type-badge-evaluation { color: var(--vscode-descriptionForeground, #a0a0a0); }
         .type-badge-autotest { color: var(--vscode-charts-yellow, #e5c07b); }
         .type-badge-unknown { color: var(--on-surface-variant); }
         .sandbox-access-row { display: flex; align-items: center; justify-content: center; margin-top: 12px; }

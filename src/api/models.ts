@@ -1,6 +1,13 @@
 import type { ContainerConfigEntry } from '../containerConfig';
 
 export type ContainerTypeValue = 'testagent_cloud' | 'testagent_cloud_chrome' | 'autotest_cloud' | 'evaluation_cloud';
+export type ContainerCreationTypeValue = Exclude<ContainerTypeValue, 'evaluation_cloud'>;
+
+export function isContainerCreationTypeValue(value: unknown): value is ContainerCreationTypeValue {
+    return value === 'testagent_cloud'
+        || value === 'testagent_cloud_chrome'
+        || value === 'autotest_cloud';
+}
 
 export type GitFailureStatus =
     | 'failed_timeout'
@@ -23,7 +30,7 @@ export type GitStatus =
 
 export interface UserCreateContainerRequest {
     user_id: string;
-    type?: ContainerTypeValue;
+    type?: ContainerCreationTypeValue;
     from?: string;
     skip_git?: boolean;
     enable_testagent_auto_start?: boolean;
@@ -62,7 +69,7 @@ export interface GiteeUrlsResponse {
 
 export interface ContainerStatusResponse {
     service_id: string;
-    type?: ContainerTypeValue | null;
+    type?: string | null;
     novnc_url?: string | null;
     status: string;
     git_fin_status?: string;
@@ -89,7 +96,7 @@ export interface ContainerStatusListResponse {
 
 export interface CreateContainerResponse {
     service_id: string;
-    type?: ContainerTypeValue | null;
+    type?: string | null;
     novnc_url?: string | null;
     status: string;
     endpoint?: string | null;
@@ -136,7 +143,7 @@ export interface FileSyncResult {
 
 export interface AdminCreateContainerRequest {
     user_id: string;
-    type?: ContainerTypeValue;
+    type?: ContainerCreationTypeValue;
     from?: string;
     replace?: string;
     skip_git?: boolean;
@@ -158,7 +165,7 @@ export interface AdminCreateContainerRequest {
 export interface AdminContainerResponse {
     container_id: string;
     service_id: string;
-    type?: ContainerTypeValue | null;
+    type?: string | null;
     novnc_url?: string | null;
     status: string;
     git_fin_status?: string;

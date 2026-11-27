@@ -824,7 +824,6 @@ const updateDefaultImageSelection = () => {
     const typeLabels = {
         testagent_cloud: '默认镜像',
         testagent_cloud_chrome: '浏览器执行镜像',
-        evaluation_cloud: '测评镜像',
         autotest_cloud: '自动化跑批镜像',
     };
     const saved = getSavedState();

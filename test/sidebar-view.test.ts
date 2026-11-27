@@ -1359,10 +1359,13 @@ describe('SidebarViewProvider', () => {
         expect(view.webview.html).toContain('type-badge-autotest');
         expect(view.webview.html).toContain('自动化跑批');
         expect(view.webview.html).toContain('type-badge-chrome');
-        expect(view.webview.html).toContain('type-badge-evaluation');
+        expect(view.webview.html).toContain('type-badge-unknown');
+        expect(view.webview.html).toContain('未知类型');
+        expect(view.webview.html).not.toContain('已停用类型');
+        expect(view.webview.html).not.toContain('type-badge-evaluation');
         expect(view.webview.html).toContain('.type-badge-testagent { color: var(--vscode-textLink-foreground, #8ab4f8); }');
         expect(view.webview.html).toContain('.type-badge-chrome { color: var(--vscode-testing-iconPassed, #3fb950); }');
-        expect(view.webview.html).toContain('.type-badge-evaluation { color: var(--vscode-descriptionForeground, #a0a0a0); }');
+        expect(view.webview.html).not.toContain('.type-badge-evaluation');
         expect(view.webview.html).toContain('.type-badge-autotest { color: var(--vscode-charts-yellow, #e5c07b); }');
         expect(view.webview.html.match(/data-action="openNovnc"/g)).toHaveLength(1);
         expect(view.webview.html).toContain('访问沙箱浏览器');
