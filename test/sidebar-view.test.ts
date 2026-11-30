@@ -816,15 +816,17 @@ describe('SidebarViewProvider', () => {
         const noExpiryCard = view.webview.html.match(/<article class="container-card" data-service-id="renewed-no-expiry"[\s\S]*?<\/article>/)?.[0] ?? '';
         const zeroCard = view.webview.html.match(/<article class="container-card" data-service-id="not-renewed"[\s\S]*?<\/article>/)?.[0] ?? '';
         expect(stoppedCard).toContain('此服务已被保护性自动续期，请及时取回您的云端资料。');
-        expect(stoppedCard).toContain('renewal-notice-expiration">服务剩余时间: 0天 0小时 59分钟');
+        expect(stoppedCard).toContain('expiration-status critical">服务剩余时间: 0天 0小时 59分钟</div>');
         expect(stoppedCard).toContain('class="renewal-notice"');
-        expect(stoppedCard).not.toContain('class="expiration-status');
+        expect(stoppedCard.indexOf('class="renewal-notice"'))
+            .toBeLessThan(stoppedCard.indexOf('class="expiration-status critical"'));
+        expect(stoppedCard).not.toContain('renewal-notice-expiration');
         expect(noExpiryCard).toContain('此服务已被保护性自动续期，请及时取回您的云端资料。');
-        expect(noExpiryCard).not.toContain('renewal-notice-expiration');
+        expect(noExpiryCard).not.toContain('服务剩余时间:');
         expect(zeroCard).not.toContain('保护性自动续期');
         expect(zeroCard).toContain('class="expiration-status critical"');
-        expect(view.webview.html).toContain('.renewal-notice { display: flex; align-items: flex-start; gap: 7px; margin-top: 16px; color: var(--error);');
-        expect(view.webview.html).toContain('.renewal-notice-expiration { display: block; margin-top: 4px; color: var(--error);');
+        expect(view.webview.html).toContain('.renewal-notice { display: flex; align-items: flex-start; gap: 7px; margin-top: 16px; color: var(--error); font-size: 12px; font-weight: 400; }');
+        expect(view.webview.html).toContain('.renewal-notice + .expiration-status { margin-top: 4px; }');
     });
 
     it('renders only the cloud card in cloud mode', async () => {

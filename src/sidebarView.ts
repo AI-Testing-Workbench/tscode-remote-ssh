@@ -1942,7 +1942,6 @@ function renderContainerCard(
     const expiration = renderExpirationStatus(container);
     const sessionSummary = renderSessionSummary(container);
     const renewalNotice = renderRenewalNotice(container);
-    const expirationDisplay = renewalNotice ? '' : expiration;
     const typeBadge = renderTypeBadge(container.containerType);
     const copyAction = findActiveAction(activeActions, 'copyServiceId', container.serviceId);
     const connectAction = findActiveAction(activeActions, 'connect', container.serviceId);
@@ -1991,7 +1990,8 @@ function renderContainerCard(
                 <button class="action-button${deleteAction ? ' is-loading' : ''}" data-action="delete" data-service-id="${serviceId}"${renderActionStateAttributes(!canDelete, deleteAction)}>${renderIcon('delete')}销毁</button>
             </div>
             ${sandboxAccess}
-            ${renewalNotice || expirationDisplay}
+            ${renewalNotice}
+            ${expiration}
             ${history}
         </article>
     `;
@@ -2019,13 +2019,7 @@ function renderRenewalNotice(container: SyncedContainer): string {
         return '';
     }
 
-    const remaining = container.status.trim().toLowerCase() !== 'missing' && container.expiresAt
-        ? getExpirationDisplay(container.expiresAt)
-        : undefined;
-    const expiration = remaining
-        ? `<span class="renewal-notice-expiration">${escapeHtml(remaining.label)}</span>`
-        : '';
-    return `<div class="renewal-notice">${renderIcon('warning')}<span>此服务已被保护性自动续期，请及时取回您的云端资料。${expiration}</span></div>`;
+    return `<div class="renewal-notice">${renderIcon('warning')}<span>此服务已被保护性自动续期，请及时取回您的云端资料。</span></div>`;
 }
 
 function renderTypeBadge(containerType: string | null | undefined): string {
@@ -2333,10 +2327,10 @@ function renderDocument(body: string): string {
         .expiration-status { margin-top: 16px; color: var(--warning); font-size: 12px; }
         .expiration-status.critical { color: var(--error); }
         .expiration-status.permanent { color: var(--on-surface-variant); }
-        .renewal-notice { display: flex; align-items: flex-start; gap: 7px; margin-top: 16px; color: var(--error); font-size: 12px; font-weight: 600; }
+        .renewal-notice { display: flex; align-items: flex-start; gap: 7px; margin-top: 16px; color: var(--error); font-size: 12px; font-weight: 400; }
         .renewal-notice > .icon { width: 15px; height: 15px; flex: 0 0 15px; }
         .renewal-notice > span { min-width: 0; overflow-wrap: anywhere; }
-        .renewal-notice-expiration { display: block; margin-top: 4px; color: var(--error); }
+        .renewal-notice + .expiration-status { margin-top: 4px; }
         .card-error { margin: 13px 0 0; padding: 9px 11px; border-radius: 8px; color: var(--error); background: var(--surface-container-high); overflow-wrap: anywhere; }
         .card-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
         .action-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-color: var(--outline); }
