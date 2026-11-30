@@ -1,6 +1,6 @@
 import { ContainerConfig, ContainerConfigEntry } from './containerConfig';
 import { RestClientError, UserRestApi } from './api/restClient';
-import { ContainerStatusResponse } from './api/models';
+import { ContainerStatusResponse, SessionCountResponse } from './api/models';
 import {
     InvalidContainerEndpoint,
     parseContainerEndpoint,
@@ -28,10 +28,13 @@ export interface SyncedContainer {
     endpoint?: string | null;
     startedAt?: string | null;
     expiresAt?: string | null;
+    gitFinStatus?: string;
+    renewCount?: number;
     cpuUsage?: number | null;
     memoryUsage?: number | null;
     containerType?: string | null;
     novncUrl?: string | null;
+    sessionCount?: SessionCountResponse;
     remote: boolean;
     error?: ContainerSyncError;
 }
@@ -54,6 +57,7 @@ export interface ContainerSyncOptions {
     getSettings?: () => RemoteSettings;
     now?: () => Date;
     onSync?: (result: ContainerSyncResult) => void;
+    onSessionCountUpdate?: (serviceId: string, count: SessionCountResponse | undefined) => void;
     onInvalidEndpoint?: (endpoint: InvalidContainerEndpoint) => void;
     operationRegistry?: ContainerOperationRegistry;
 }
@@ -156,12 +160,18 @@ export class ContainerSync {
     private readonly getSettings: () => RemoteSettings;
     private readonly now: () => Date;
     private readonly onSync: ((result: ContainerSyncResult) => void) | undefined;
+    private readonly onSessionCountUpdate: ContainerSyncOptions['onSessionCountUpdate'];
     private readonly onInvalidEndpoint: ((endpoint: InvalidContainerEndpoint) => void) | undefined;
     private readonly operationRegistry: ContainerOperationRegistry | undefined;
     private readonly operationSubscription: { dispose: () => void };
 
     private inFlight: Promise<ContainerSyncResult> | undefined;
     private inFlightOptions: ContainerSyncRunOptions | undefined;
+    private currentSyncUserApi: UserRestApi | undefined;
+    private sessionCountGeneration = 0;
+    private readonly sessionCountEligibility = new Map<string, number>();
+    private readonly sessionCountCache = new Map<string, SessionCountResponse>();
+    private readonly sessionCountRequests = new Map<string, Promise<void>>();
     private mutationRefresh: Promise<ContainerSyncResult> | undefined;
     private mutationGate: Promise<void> | undefined;
     private timer: ReturnType<typeof setInterval> | undefined;
@@ -180,6 +190,7 @@ export class ContainerSync {
         this.getSettings = options.getSettings ?? getRemoteSettings;
         this.now = options.now ?? (() => new Date());
         this.onSync = options.onSync;
+        this.onSessionCountUpdate = options.onSessionCountUpdate;
         this.onInvalidEndpoint = options.onInvalidEndpoint;
         this.operationRegistry = options.operationRegistry;
         this.operationSubscription = this.operationRegistry?.subscribe(() => {
@@ -216,12 +227,14 @@ export class ContainerSync {
                         // A sidebar listener must not turn a successful sync into an unhandled rejection.
                     }
                     this.reconcileOperations(result);
+                    this.scheduleSessionCountRequests(result, this.currentSyncUserApi);
                 }
                 return result;
             })
             .finally(() => {
                 this.inFlight = undefined;
                 this.inFlightOptions = undefined;
+                this.currentSyncUserApi = undefined;
             });
         return this.inFlight;
     }
@@ -346,6 +359,9 @@ export class ContainerSync {
     public dispose(): void {
         this.disposed = true;
         this.syncGeneration += 1;
+        this.sessionCountEligibility.clear();
+        this.sessionCountCache.clear();
+        this.sessionCountRequests.clear();
         this.operationSubscription.dispose();
         this.mutationRefresh = undefined;
         this.mutationGate = undefined;
@@ -403,6 +419,7 @@ export class ContainerSync {
         } catch (error) {
             return this.resultWithError(toSyncError(error, 'api_error', '云端沙箱 服务同步 API 未配置'));
         }
+        this.currentSyncUserApi = userApi;
 
         let catalog: { remoteIds: string[]; remoteStatuses: Map<string, RemoteStatusResult> };
         try {
@@ -495,6 +512,8 @@ export class ContainerSync {
                 this.reportInvalidEndpoint(remoteStatus.response.service_id, remoteStatus.response.endpoint);
             }
         }
+
+        this.updateSessionCountEligibility(visibleRemoteIds, remoteStatuses);
 
         return {
             containers: this.buildStates(document.config, visibleRemoteIds, remoteStatuses, hostAssignments),
@@ -638,8 +657,13 @@ export class ContainerSync {
                 endpoint: response?.endpoint,
                 startedAt: response?.started_at,
                 expiresAt: response?.expires_at,
+                ...(response?.git_fin_status !== undefined ? { gitFinStatus: response.git_fin_status } : {}),
+                ...(response?.renew_count !== undefined ? { renewCount: response.renew_count } : {}),
                 containerType: response?.type ?? null,
                 novncUrl: response?.novnc_url ?? null,
+                ...(this.sessionCountCache.has(serviceId)
+                    ? { sessionCount: this.sessionCountCache.get(serviceId) }
+                    : {}),
                 ...(response?.cpu_usage !== undefined ? { cpuUsage: response.cpu_usage } : {}),
                 ...(response?.memory_usage !== undefined ? { memoryUsage: response.memory_usage } : {}),
                 remote: true,
@@ -660,6 +684,85 @@ export class ContainerSync {
             }
         }
         return states;
+    }
+
+    private updateSessionCountEligibility(
+        remoteIds: string[],
+        remoteStatuses: Map<string, RemoteStatusResult>,
+    ): void {
+        const nextEligible = new Set(remoteIds.filter(serviceId => {
+            const response = remoteStatuses.get(serviceId)?.response;
+            return response?.status.trim().toLowerCase() === 'running'
+                && response.git_fin_status?.trim().toLowerCase() === 'initialized';
+        }));
+
+        for (const serviceId of this.sessionCountEligibility.keys()) {
+            if (!nextEligible.has(serviceId)) {
+                this.sessionCountEligibility.delete(serviceId);
+                this.sessionCountCache.delete(serviceId);
+            }
+        }
+        for (const serviceId of nextEligible) {
+            if (!this.sessionCountEligibility.has(serviceId)) {
+                this.sessionCountEligibility.set(serviceId, ++this.sessionCountGeneration);
+            }
+        }
+    }
+
+    private scheduleSessionCountRequests(
+        result: ContainerSyncResult,
+        userApi: UserRestApi | undefined,
+    ): void {
+        if (this.disposed || result.error || !userApi) {
+            return;
+        }
+
+        for (const container of result.containers) {
+            const generation = this.sessionCountEligibility.get(container.serviceId);
+            if (generation === undefined || this.sessionCountRequests.has(container.serviceId)) {
+                continue;
+            }
+
+            const request = Promise.resolve()
+                .then(() => userApi.getSessionCount(container.serviceId))
+                .then(count => this.publishSessionCount(container.serviceId, generation, count))
+                .catch(() => this.publishSessionCount(container.serviceId, generation, undefined))
+                .finally(() => {
+                    if (this.sessionCountRequests.get(container.serviceId) === request) {
+                        this.sessionCountRequests.delete(container.serviceId);
+                    }
+                });
+            this.sessionCountRequests.set(container.serviceId, request);
+        }
+    }
+
+    private publishSessionCount(
+        serviceId: string,
+        generation: number,
+        count: SessionCountResponse | undefined,
+    ): void {
+        if (this.disposed || this.sessionCountEligibility.get(serviceId) !== generation) {
+            return;
+        }
+
+        const previous = this.sessionCountCache.get(serviceId);
+        if (count) {
+            this.sessionCountCache.set(serviceId, count);
+            if (previous && hasSameSessionCounts(previous, count)) {
+                return;
+            }
+        } else {
+            this.sessionCountCache.delete(serviceId);
+            if (!previous) {
+                return;
+            }
+        }
+
+        try {
+            this.onSessionCountUpdate?.(serviceId, count);
+        } catch {
+            // A sidebar listener must not turn a successful session request into an unhandled rejection.
+        }
     }
 
     private localOnlyStates(entries: ContainerConfigEntry[], error: ContainerSyncError): SyncedContainer[] {
@@ -806,6 +909,14 @@ export function uniqueServiceStatusesInOrder<T extends { service_id: string }>(c
         result.set(serviceId, container);
     }
     return Array.from(result.values());
+}
+
+function hasSameSessionCounts(left: SessionCountResponse, right: SessionCountResponse): boolean {
+    return left.total === right.total
+        && left.idle === right.idle
+        && left.busy === right.busy
+        && left.retry === right.retry
+        && left.unknown === right.unknown;
 }
 
 function compareExpiration(left: ContainerConfigEntry, right: ContainerConfigEntry): number {

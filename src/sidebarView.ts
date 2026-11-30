@@ -24,7 +24,7 @@ import { getEffectiveRemoteUserName, getRemoteSettings, type RemoteSettings } fr
 import { WEBVIEW_SCRIPT } from './webviewScript';
 import { UserIdProvider } from './user';
 import { PUBLIC_EXTENSION_ID, type PublicUserContainerApi } from './api/publicApi';
-import type { ContainerTypeValue, UserContainerFileSummary } from './api/models';
+import type { ContainerTypeValue, SessionCountResponse, UserContainerFileSummary } from './api/models';
 import { RestClient, type UserRestApi } from './api/restClient';
 import {
     showContainerCreationError,
@@ -66,6 +66,30 @@ export class SidebarSyncState {
         this.currentResult = result;
         for (const listener of this.listeners) {
             listener(result);
+        }
+    }
+
+    public updateSessionCount(serviceId: string, count: SessionCountResponse | undefined): void {
+        if (this.disposed) {
+            return;
+        }
+
+        let changed = false;
+        const containers = this.currentResult.containers.map(container => {
+            if (container.serviceId !== serviceId || (!count && !container.sessionCount)) {
+                return container;
+            }
+            const updated = { ...container };
+            if (count) {
+                updated.sessionCount = count;
+            } else {
+                delete updated.sessionCount;
+            }
+            changed = true;
+            return updated;
+        });
+        if (changed) {
+            this.update({ ...this.currentResult, containers });
         }
     }
 
@@ -1916,6 +1940,9 @@ function renderContainerCard(
     const statusLabel = getStatusLabel(container);
     const usage = renderUsage(container);
     const expiration = renderExpirationStatus(container);
+    const sessionSummary = renderSessionSummary(container);
+    const renewalNotice = renderRenewalNotice(container);
+    const expirationDisplay = renewalNotice ? '' : expiration;
     const typeBadge = renderTypeBadge(container.containerType);
     const copyAction = findActiveAction(activeActions, 'copyServiceId', container.serviceId);
     const connectAction = findActiveAction(activeActions, 'connect', container.serviceId);
@@ -1957,16 +1984,48 @@ function renderContainerCard(
                 </div>
             </div>
             ${error}
+            ${sessionSummary}
             <div class="card-actions">
                 <button class="action-button action-primary${connectAction ? ' is-loading' : ''}" data-action="connect" data-service-id="${serviceId}" data-connectable="${canConnect ? 'true' : 'false'}"${renderActionStateAttributes(!canConnect, connectAction)}>${renderIcon('connect')}连接</button>
                 <button class="action-button${restartAction ? ' is-loading' : ''}" data-action="restart" data-service-id="${serviceId}"${renderActionStateAttributes(!canRestart, restartAction)}>${renderIcon('restart')}重启</button>
                 <button class="action-button${deleteAction ? ' is-loading' : ''}" data-action="delete" data-service-id="${serviceId}"${renderActionStateAttributes(!canDelete, deleteAction)}>${renderIcon('delete')}销毁</button>
             </div>
             ${sandboxAccess}
-            ${expiration}
+            ${renewalNotice || expirationDisplay}
             ${history}
         </article>
     `;
+}
+
+function renderSessionSummary(container: SyncedContainer): string {
+    const count = container.sessionCount;
+    if (!container.remote
+        || container.status.trim().toLowerCase() !== 'running'
+        || container.gitFinStatus?.trim().toLowerCase() !== 'initialized'
+        || !count) {
+        return '';
+    }
+
+    const statuses = [
+        ['idle', '已完成', count.idle],
+        ['busy', '进行中', count.busy],
+        ['retry', '重试中', count.retry],
+    ] as const;
+    return `<div class="session-summary" aria-label="会话状态"><span class="session-summary-label">会话状态:</span>${statuses.map(([kind, label, value]) => `<span class="session-count session-count-${kind}"><span class="session-count-dot" aria-hidden="true"></span>${label} ${value}</span>`).join('')}</div>`;
+}
+
+function renderRenewalNotice(container: SyncedContainer): string {
+    if (!container.remote || !Number.isSafeInteger(container.renewCount) || (container.renewCount ?? 0) <= 0) {
+        return '';
+    }
+
+    const remaining = container.status.trim().toLowerCase() !== 'missing' && container.expiresAt
+        ? getExpirationDisplay(container.expiresAt)
+        : undefined;
+    const expiration = remaining
+        ? `<span class="renewal-notice-expiration">${escapeHtml(remaining.label)}</span>`
+        : '';
+    return `<div class="renewal-notice">${renderIcon('warning')}<span>此服务已被保护性自动续期，请及时取回您的云端资料。${expiration}</span></div>`;
 }
 
 function renderTypeBadge(containerType: string | null | undefined): string {
@@ -2243,6 +2302,13 @@ function renderDocument(body: string): string {
         .service-copy-button:hover { border-color: transparent; color: var(--on-surface); background: var(--surface-container-high); }
         .service-copy-button .icon { width: 15px; height: 15px; }
         .service-status { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin: 7px 0 0; color: var(--on-surface-variant); font-size: 12px; }
+        .session-summary { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 12px; color: var(--on-surface-variant); font-size: 12px; }
+        .session-summary-label { color: var(--on-surface); font-weight: 600; }
+        .session-count { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+        .session-count-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--on-surface-variant); }
+        .session-count-idle .session-count-dot { background: var(--vscode-testing-iconPassed, #3fb950); }
+        .session-count-busy .session-count-dot { background: var(--vscode-textLink-foreground, #8ab4f8); }
+        .session-count-retry .session-count-dot { background: var(--vscode-editorWarning-foreground, #e5c07b); }
         .status-label { white-space: nowrap; }
         .status-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--vscode-charts-yellow); }
         .status-dot.running { background: var(--vscode-testing-iconPassed, #3fb950); }
@@ -2267,6 +2333,10 @@ function renderDocument(body: string): string {
         .expiration-status { margin-top: 16px; color: var(--warning); font-size: 12px; }
         .expiration-status.critical { color: var(--error); }
         .expiration-status.permanent { color: var(--on-surface-variant); }
+        .renewal-notice { display: flex; align-items: flex-start; gap: 7px; margin-top: 16px; color: var(--error); font-size: 12px; font-weight: 600; }
+        .renewal-notice > .icon { width: 15px; height: 15px; flex: 0 0 15px; }
+        .renewal-notice > span { min-width: 0; overflow-wrap: anywhere; }
+        .renewal-notice-expiration { display: block; margin-top: 4px; color: var(--error); }
         .card-error { margin: 13px 0 0; padding: 9px 11px; border-radius: 8px; color: var(--error); background: var(--surface-container-high); overflow-wrap: anywhere; }
         .card-actions { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
         .action-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-color: var(--outline); }

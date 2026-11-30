@@ -88,6 +88,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAg
         userApiFactory,
         operationRegistry,
         onSync: result => sidebarSyncState.update(result),
+        onSessionCountUpdate: (serviceId, count) => sidebarSyncState.updateSessionCount(serviceId, count),
         onInvalidEndpoint: ({ serviceId, endpoint }) => {
             if (!endpoint?.trim()) {
                 void vscode.window.showWarningMessage(

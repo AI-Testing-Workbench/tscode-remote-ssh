@@ -38,6 +38,34 @@ describe('SidebarSyncState', () => {
         state.update(result);
         expect(state.getState()).toEqual({ containers: [], changed: false });
     });
+
+    it('merges asynchronous session counts into one service and clears them without replacing sync state', () => {
+        const state = new SidebarSyncState();
+        const listener = vi.fn();
+        const result = {
+            containers: [
+                syncedContainer('session-1', 'running', true),
+                syncedContainer('session-2', 'running', true),
+            ],
+            changed: true,
+        };
+        state.update(result);
+        state.subscribe(listener);
+
+        const count = { total: 2, idle: 1, busy: 1, retry: 0, unknown: 0 };
+        state.updateSessionCount('session-1', count);
+        expect(state.getState()).toMatchObject({
+            changed: true,
+            containers: [
+                { serviceId: 'session-1', sessionCount: count },
+                { serviceId: 'session-2' },
+            ],
+        });
+
+        state.updateSessionCount('session-1', undefined);
+        expect(state.getState().containers[0].sessionCount).toBeUndefined();
+        expect(listener).toHaveBeenCalledTimes(2);
+    });
 });
 
 describe('SidebarViewProvider', () => {
@@ -281,7 +309,11 @@ describe('SidebarViewProvider', () => {
 
     it('loads C104 file records in two groups with config names and no exposed share URLs', async () => {
         const state = new SidebarSyncState();
-        state.update({ containers: [syncedContainer('sync-service', 'running', true)], changed: false });
+        state.update({ containers: [syncedContainer('sync-service', 'running', true, undefined, undefined, undefined, {
+            gitFinStatus: 'initialized',
+            renewCount: 2,
+            sessionCount: { total: 2, idle: 1, busy: 1, retry: 0, unknown: 0 },
+        })], changed: false });
         const active = fileContainer('file-active', {
             type: 'evaluation_cloud',
             status: 'stopped',
@@ -370,6 +402,8 @@ describe('SidebarViewProvider', () => {
         expect(view.webview.html).not.toContain('https://files.example.test/share/secret-active');
         expect(view.webview.html).not.toContain('CPU占用率');
         expect(view.webview.html).not.toContain('内存使用率');
+        expect(view.webview.html).not.toContain('会话状态:');
+        expect(view.webview.html).not.toContain('此服务已被保护性自动续期');
         expect(view.webview.html).not.toMatch(/<button[^>]*data-action="(?:connect|restart|delete)"/);
         expect(view.webview.html).toMatch(/data-action="openContainerFileShare" data-service-id="file-active"[^>]*>[\s\S]*?打开/);
         expect(view.webview.html).toMatch(/data-action="openContainerFileShare" data-service-id="file-expired"[^>]*disabled>[\s\S]*?打开/);
@@ -693,6 +727,104 @@ describe('SidebarViewProvider', () => {
         expect(view.webview.html).toContain('.expiration-status { margin-top: 16px;');
         expect(view.webview.html.indexOf('expiration-status warning'))
             .toBeGreaterThan(view.webview.html.indexOf('class="card-actions"'));
+    });
+
+    it('renders all three session counters only for running initialized services', async () => {
+        const state = new SidebarSyncState();
+        const count = { total: 99, idle: 0, busy: 2, retry: 3, unknown: 94 };
+        state.update({
+            containers: [
+                syncedContainer('eligible-session', 'running', true, undefined, undefined, undefined, {
+                    gitFinStatus: 'initialized',
+                    sessionCount: count,
+                }),
+                syncedContainer('pending-session', 'running', true, undefined, undefined, undefined, {
+                    gitFinStatus: 'pending',
+                    sessionCount: count,
+                }),
+                syncedContainer('stopped-session', 'stopped', true, undefined, undefined, undefined, {
+                    gitFinStatus: 'initialized',
+                    sessionCount: count,
+                }),
+                syncedContainer('missing-git-session', 'running', true, undefined, undefined, undefined, {
+                    sessionCount: count,
+                }),
+            ],
+            changed: false,
+        });
+        const view = createWebviewView();
+        const provider = createProvider({ state, view });
+
+        await provider.resolveWebviewView(view as never);
+
+        const summaries = view.webview.html.match(/<div class="session-summary"[\s\S]*?<\/div>/g) ?? [];
+        expect(summaries).toHaveLength(1);
+        expect(summaries[0]).toContain('会话状态:');
+        expect(summaries[0]).toContain('session-count-idle');
+        expect(summaries[0]).toContain('已完成 0');
+        expect(summaries[0]).toContain('进行中 2');
+        expect(summaries[0]).toContain('重试中 3');
+        expect(summaries[0]).not.toContain('99');
+        expect(summaries[0]).not.toContain('94');
+    });
+
+    it('renders asynchronous session updates without waiting for or re-running the main sync', async () => {
+        const state = new SidebarSyncState();
+        state.update({
+            containers: [syncedContainer('async-session', 'running', true, undefined, undefined, undefined, {
+                gitFinStatus: 'initialized',
+            })],
+            changed: false,
+        });
+        const refresh = vi.fn(async () => ({ containers: [], changed: false }));
+        const view = createWebviewView();
+        const provider = createProvider({ state, sync: { refresh }, view });
+
+        await provider.resolveWebviewView(view as never);
+        expect(view.webview.html).not.toContain('<div class="session-summary"');
+
+        state.updateSessionCount('async-session', { total: 1, idle: 0, busy: 1, retry: 0, unknown: 0 });
+
+        expect(view.webview.html).toContain('进行中 1');
+        expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it('shows protection renewal warnings independently of status and emphasizes remaining time', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-09-04T00:00:00.000Z'));
+        const state = new SidebarSyncState();
+        state.update({
+            containers: [
+                syncedContainer('renewed-stopped', 'stopped', true, '2026-09-04T00:59:00.000Z', undefined, undefined, {
+                    renewCount: 1,
+                }),
+                syncedContainer('renewed-no-expiry', 'failed', true, undefined, undefined, undefined, {
+                    renewCount: 2,
+                }),
+                syncedContainer('not-renewed', 'running', true, '2026-09-04T00:30:00.000Z', undefined, undefined, {
+                    renewCount: 0,
+                }),
+            ],
+            changed: false,
+        });
+        const view = createWebviewView();
+        const provider = createProvider({ state, view });
+
+        await provider.resolveWebviewView(view as never);
+
+        const stoppedCard = view.webview.html.match(/<article class="container-card" data-service-id="renewed-stopped"[\s\S]*?<\/article>/)?.[0] ?? '';
+        const noExpiryCard = view.webview.html.match(/<article class="container-card" data-service-id="renewed-no-expiry"[\s\S]*?<\/article>/)?.[0] ?? '';
+        const zeroCard = view.webview.html.match(/<article class="container-card" data-service-id="not-renewed"[\s\S]*?<\/article>/)?.[0] ?? '';
+        expect(stoppedCard).toContain('此服务已被保护性自动续期，请及时取回您的云端资料。');
+        expect(stoppedCard).toContain('renewal-notice-expiration">服务剩余时间: 0天 0小时 59分钟');
+        expect(stoppedCard).toContain('class="renewal-notice"');
+        expect(stoppedCard).not.toContain('class="expiration-status');
+        expect(noExpiryCard).toContain('此服务已被保护性自动续期，请及时取回您的云端资料。');
+        expect(noExpiryCard).not.toContain('renewal-notice-expiration');
+        expect(zeroCard).not.toContain('保护性自动续期');
+        expect(zeroCard).toContain('class="expiration-status critical"');
+        expect(view.webview.html).toContain('.renewal-notice { display: flex; align-items: flex-start; gap: 7px; margin-top: 16px; color: var(--error);');
+        expect(view.webview.html).toContain('.renewal-notice-expiration { display: block; margin-top: 4px; color: var(--error);');
     });
 
     it('renders only the cloud card in cloud mode', async () => {
@@ -2750,6 +2882,7 @@ function createUserApi(admin: boolean): UserRestApi {
             source_business_id: null,
             task_type: null,
         })),
+        getSessionCount: vi.fn(async () => ({ total: 0, idle: 0, busy: 0, retry: 0, unknown: 0 })),
         checkAdmin: vi.fn(async () => ({ admin, limit: admin ? 'none' as const : 'user' as const })),
         startContainer: vi.fn(async () => undefined),
         stopContainer: vi.fn(async () => undefined),

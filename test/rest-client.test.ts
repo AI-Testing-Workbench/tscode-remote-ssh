@@ -331,11 +331,12 @@ describe('RestClient', () => {
         });
     });
 
-    it('preserves response-only api_token and C80 Gitee fields on detail and batch statuses', async () => {
+    it('preserves response-only api_token, renewal count, and C80 Gitee fields on detail and batch statuses', async () => {
         const userStatus = {
             service_id: 'service-1',
             status: 'running',
             git_fin_status: 'initialized',
+            renew_count: 2,
             auto_test_id: 'auto-17',
             source_business_id: 'business-9',
             task_type: 0,
@@ -647,6 +648,7 @@ describe('RestClient', () => {
             service_id: 'service-1',
             status: 'running',
             git_fin_status: 'pending',
+            renew_count: 3,
             endpoint: null,
             started_at: '2026-09-08T00:00:00Z',
             expires_at: null,
@@ -678,6 +680,7 @@ describe('RestClient', () => {
             container_id: 'physical-container-1',
             service_id: 'service-1',
             status: 'deleted',
+            renew_count: 4,
             endpoint: null,
             started_at: null,
             expires_at: null,
@@ -713,6 +716,86 @@ describe('RestClient', () => {
         await expect(client.admin.listContainers()).resolves.toEqual({ containers: [adminContainer] });
         await expect(client.admin.setExpiration('service-1', { expiration_hours: 0 }))
             .resolves.toEqual({ service_id: 'service-1', expires_at: null });
+    });
+
+    it('loads internal session counts from an encoded user service path', async () => {
+        const sessionCount = { total: 4, idle: 1, busy: 1, retry: 1, unknown: 1 };
+        const { requests, transport } = createTransport(jsonResponse(200, sessionCount));
+        const client = new RestClient('https://api.example.test/v1', { transport });
+
+        await expect(client.user.getSessionCount('service/id')).resolves.toEqual(sessionCount);
+
+        expect(requests).toHaveLength(1);
+        expect(requests[0].method).toBe('GET');
+        expect(requests[0].url.pathname).toBe('/v1/user/containers/service%2Fid/sessions/count');
+        expect(requests[0].headers[ADMIN_OPERATOR_USER_ID_HEADER]).toBeUndefined();
+    });
+
+    it('rejects malformed session counts instead of returning partial or inconsistent statistics', async () => {
+        const invalidResponses: unknown[] = [
+            { total: -1, idle: 0, busy: 0, retry: 0, unknown: 0 },
+            { total: 1, idle: 0.5, busy: 0, retry: 0, unknown: 0 },
+            { total: 1, idle: 1, busy: 0, retry: 0 },
+            { total: 2, idle: 1, busy: 0, retry: 0, unknown: 0 },
+        ];
+
+        for (const response of invalidResponses) {
+            const { transport } = createTransport(jsonResponse(200, response));
+            const client = new RestClient('https://api.example.test', { transport });
+            await expect(client.user.getSessionCount('service-1')).rejects.toMatchObject({
+                kind: 'response',
+                code: REST_ERROR_CODES.INVALID_RESPONSE,
+            });
+        }
+    });
+
+    it('gets and sets administrator renewal settings using the operator header', async () => {
+        const settings = { renew_time: 24, renew_max: 3 };
+        const { requests, transport } = createTransport(jsonResponse(200, settings));
+        const client = new RestClient('https://api.example.test/v1', { transport, operatorUserId: 'admin-1' });
+
+        await expect(client.admin.getRenewSettings()).resolves.toEqual(settings);
+        await expect(client.admin.setRenewSettings(settings)).resolves.toEqual(settings);
+
+        expect(requests.map(request => `${request.method} ${request.url.pathname}`)).toEqual([
+            'GET /v1/admin/containers/renew',
+            'POST /v1/admin/containers/renew',
+        ]);
+        expect(requests.every(request => request.headers[ADMIN_OPERATOR_USER_ID_HEADER] === 'admin-1')).toBe(true);
+        expect(readJsonBody(requests[1])).toEqual(settings);
+    });
+
+    it('rejects invalid renewal settings without sending a request', async () => {
+        const { requests, transport } = createTransport(jsonResponse(200, { renew_time: 24, renew_max: 3 }));
+        const client = new RestClient('https://api.example.test', { transport, operatorUserId: 'admin-1' });
+
+        for (const value of [0, -1, 1.5, Number.NaN, '2']) {
+            await expect(client.admin.setRenewSettings({ renew_time: value as never, renew_max: 3 }))
+                .rejects.toMatchObject({ kind: 'request', code: REST_ERROR_CODES.REQUEST });
+        }
+        expect(requests).toHaveLength(0);
+    });
+
+    it('rejects malformed administrator renewal settings responses', async () => {
+        for (const response of [{ renew_time: 0, renew_max: 3 }, { renew_time: 24, renew_max: '3' }]) {
+            const { transport } = createTransport(jsonResponse(200, response));
+            const client = new RestClient('https://api.example.test', { transport, operatorUserId: 'admin-1' });
+            await expect(client.admin.getRenewSettings()).rejects.toMatchObject({
+                kind: 'response',
+                code: REST_ERROR_CODES.INVALID_RESPONSE,
+            });
+        }
+    });
+
+    it('requires an administrator operator ID for renewal settings requests', async () => {
+        const { transport } = createTransport(jsonResponse(200, { renew_time: 24, renew_max: 3 }));
+        const client = new RestClient('https://api.example.test', { transport });
+
+        await expect(client.admin.getRenewSettings()).rejects.toMatchObject({
+            kind: 'request',
+            code: REST_ERROR_CODES.REQUEST,
+        });
+        expect(transport).not.toHaveBeenCalled();
     });
 
     it('maps empty URLs, HTTP errors, invalid JSON, and network failures to stable errors', async () => {

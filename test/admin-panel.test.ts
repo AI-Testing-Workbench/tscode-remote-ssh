@@ -65,6 +65,7 @@ describe('AdminPanel', () => {
         expect(adminApi.listOrphanContainers).toHaveBeenCalledOnce();
         expect(adminApi.getState).toHaveBeenCalledOnce();
         expect(adminApi.getContainerLimit).toHaveBeenCalledOnce();
+        expect(adminApi.getRenewSettings).toHaveBeenCalledOnce();
         expect(adminApi.listWhitelistUsers).toHaveBeenCalledOnce();
         expect(adminApi.listAdminUsers).toHaveBeenCalledOnce();
         expect(panel.webview.options).toMatchObject({});
@@ -84,10 +85,108 @@ describe('AdminPanel', () => {
         expect(panel.webview.html).toContain('default-banner');
         expect(panel.webview.html).toContain('stats-grid');
         expect(panel.webview.html).toContain('limit-card');
+        expect(panel.webview.html).toContain('renew-settings-card');
+        expect(panel.webview.html).toContain('自动续期时长 (小时)');
+        expect(panel.webview.html).toContain('最高续期次数');
+        expect(panel.webview.html).toContain('data-field="renew_time"');
+        expect(panel.webview.html).toContain('data-field="renew_max"');
         expect(panel.webview.html).toContain('search-icon');
         expect(panel.webview.html).not.toContain('scope-label');
         expect(panel.webview.html).toContain('script-src \'nonce-');
         expect(panel.webview.html).not.toContain('主题切换');
+    });
+
+    it('reloads renewal configuration on refresh and after saving server values', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        let settings = { renew_time: 24, renew_max: 3 };
+        adminApi.getRenewSettings = vi.fn(async () => settings);
+        adminApi.setRenewSettings = vi.fn(async request => {
+            settings = request;
+            return request;
+        });
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+
+        await adminPanel.open();
+        expect(panel.webview.html).toContain('data-field="renew_time" data-persist-key="renew.renew_time" type="number" min="1" step="1" inputmode="numeric" required value="24"');
+        await send(panel, { command: 'refresh' });
+        expect(adminApi.getRenewSettings).toHaveBeenCalledTimes(2);
+
+        await send(panel, { command: 'setRenewSettings', renew_time: '48', renew_max: '5' });
+
+        expect(adminApi.setRenewSettings).toHaveBeenCalledWith({ renew_time: 48, renew_max: 5 });
+        expect(adminApi.getRenewSettings).toHaveBeenCalledTimes(3);
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            command: 'adminUpdate',
+            html: expect.stringContaining('value="48"'),
+        }));
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            command: 'adminUpdate',
+            html: expect.stringContaining('value="5"'),
+        }));
+    });
+
+    it('keeps other administrator data available and hides editable renewal values when its GET fails', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.getRenewSettings = vi.fn(async () => {
+            throw new Error('renew settings unavailable');
+        });
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+
+        await adminPanel.open();
+
+        expect(panel.webview.html).toContain('管理员页面');
+        expect(panel.webview.html).toContain('镜像管理');
+        expect(panel.webview.html).toContain('renew-settings-error');
+        expect(panel.webview.html).toContain('renew settings unavailable');
+        expect(panel.webview.html).not.toContain('data-field="renew_time"');
+        expect(panel.webview.html).not.toContain('data-field="renew_max"');
+        expect(panel.webview.html).not.toContain('class="status-page"');
+    });
+
+    it('validates renewal settings again in the extension host and shows save errors inline', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.setRenewSettings = vi.fn(async () => {
+            throw new Error('renew settings save rejected');
+        });
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+
+        await adminPanel.open();
+        for (const invalidRequest of [
+            { renew_time: 0, renew_max: 3 },
+            { renew_time: 24, renew_max: -1 },
+            { renew_time: 1.5, renew_max: 3 },
+            { renew_time: '', renew_max: 3 },
+            { renew_time: 'not-a-number', renew_max: 3 },
+            { renew_time: '9007199254740992', renew_max: 3 },
+        ]) {
+            await send(panel, { command: 'setRenewSettings', ...invalidRequest });
+        }
+
+        expect(adminApi.setRenewSettings).not.toHaveBeenCalled();
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            command: 'adminUpdate',
+            html: expect.stringContaining('必须是正整数'),
+        }));
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+
+        await send(panel, { command: 'setRenewSettings', renew_time: '24', renew_max: '3' });
+
+        expect(adminApi.setRenewSettings).toHaveBeenCalledWith({ renew_time: 24, renew_max: 3 });
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            command: 'adminUpdate',
+            html: expect.stringContaining('renew settings save rejected'),
+        }));
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            command: 'adminUpdate',
+            html: expect.stringContaining('value="24"'),
+        }));
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
     });
 
     it('opens the K8S cluster dashboard in the built-in browser', async () => {
@@ -1260,6 +1359,43 @@ describe('AdminPanel', () => {
         });
     });
 
+    it('appends renewal counts to admin startup labels without changing timestamps or other card fields', () => {
+        const containers = [
+            { ...sampleContainer(), service_id: 'renewal-zero', renew_count: 0 },
+            { ...sampleContainer(), service_id: 'renewal-once', renew_count: 1 },
+            { ...sampleContainer(), service_id: 'renewal-many', renew_count: 4 },
+            { ...sampleContainer(), service_id: 'renewal-missing' },
+        ];
+        const html = renderAdminPage({
+            status: 'ready',
+            activeTab: 'containers',
+            search: '',
+            images: [],
+            defaultImages: createDefaultImages(null, null),
+            containers,
+            orphanContainerIds: [],
+            whitelistUsers: [],
+            adminUsers: [],
+        }, 'nonce', 'vscode-resource://test');
+
+        for (const [serviceId, expectedLabel] of [
+            ['renewal-zero', '启动时间'],
+            ['renewal-once', '启动时间 (已续期 1 次)'],
+            ['renewal-many', '启动时间 (已续期 4 次)'],
+            ['renewal-missing', '启动时间'],
+        ]) {
+            const rowStart = html.indexOf(`data-patch-key="service:${serviceId}"`);
+            const row = html.slice(rowStart, html.indexOf('</article>', rowStart));
+            const startup = row.match(/<div class="detail-item"><span>(启动时间(?: \(已续期 \d+ 次\))?)<\/span><strong>([^<]+)<\/strong><\/div>/);
+
+            expect(startup?.[1]).toBe(expectedLabel);
+            expect(startup?.[2]).toBe('2026/09/04 08:00');
+            expect(row).toContain('镜像: registry.test:5000/testagent/app:v1');
+            expect(row).toContain('status-chip tag success">运行中</span>');
+            expect(row).not.toContain('renew_count');
+        }
+    });
+
     it('uses unknown type labels for unrecognized upstream image and container types', async () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
@@ -2409,6 +2545,7 @@ function createUserApi(admin: boolean): UserRestApi {
         getGiteeUrlHistory: vi.fn(async () => ({ gitee_urls: [] })),
         getContainerStatuses: vi.fn(),
         getContainer: vi.fn(),
+        getSessionCount: vi.fn(),
         checkAdmin: vi.fn(async () => ({ admin, limit: admin ? 'none' as const : 'user' as const })),
         startContainer: vi.fn(),
         stopContainer: vi.fn(),
@@ -2445,7 +2582,9 @@ function createAdminApi(): AdminRestApi {
             listContainers: vi.fn(async () => ({ containers: [sampleContainer()] })),
         listOrphanContainers: vi.fn(async () => ({ container_ids: ['orphan-container-1', 'orphan-container-2'] })),
             deleteOrphanContainers: vi.fn(async () => undefined),
-            getContainer: vi.fn(async () => sampleContainer()),
+        getContainer: vi.fn(async () => sampleContainer()),
+        getRenewSettings: vi.fn(async () => ({ renew_time: 24, renew_max: 3 })),
+        setRenewSettings: vi.fn(async settings => settings),
         getContainerLog: vi.fn(async () => 'log'),
         startContainer: vi.fn(async () => undefined),
         stopContainer: vi.fn(async () => undefined),

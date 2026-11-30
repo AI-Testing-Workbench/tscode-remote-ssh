@@ -34,6 +34,9 @@ import {
     ImageReferenceRequest,
     OrphanContainerDeleteRequest,
     OrphanContainerListResponse,
+    RenewSettingsRequest,
+    RenewSettingsResponse,
+    SessionCountResponse,
     SetDefaultImageRequest,
     UploadImageFileInput,
     UploadImageInput,
@@ -157,6 +160,7 @@ export interface UserRestApi {
     getGiteeUrlHistory(request: UserIdRequest): Promise<GiteeUrlsResponse>;
     getContainerStatuses(query: UserContainerQuery): Promise<ContainerStatusListResponse>;
     getContainer(serviceId: string): Promise<ContainerStatusResponse>;
+    getSessionCount(serviceId: string): Promise<SessionCountResponse>;
     checkAdmin(request: AdminCheckRequest): Promise<AdminCheckResponse>;
     startContainer(serviceId: string): Promise<void>;
     stopContainer(serviceId: string): Promise<void>;
@@ -184,6 +188,8 @@ export interface AdminRestApi {
     listOrphanContainers(): Promise<OrphanContainerListResponse>;
     deleteOrphanContainers(request: OrphanContainerDeleteRequest): Promise<void>;
     getContainer(serviceId: string): Promise<AdminContainerResponse>;
+    getRenewSettings(): Promise<RenewSettingsResponse>;
+    setRenewSettings(request: RenewSettingsRequest): Promise<RenewSettingsResponse>;
     getContainerLog(serviceId: string): Promise<string>;
     startContainer(serviceId: string): Promise<void>;
     stopContainer(serviceId: string): Promise<void>;
@@ -377,6 +383,12 @@ export class RestClient {
             getContainer: async serviceId => normalizeContainerStatus(
                 await this.requestJson<ContainerStatusResponse>('GET', this.servicePath('/user/containers', serviceId)),
             ),
+            getSessionCount: async serviceId => normalizeSessionCountResponse(
+                await this.requestJson<unknown>(
+                    'GET',
+                    `${this.servicePath('/user/containers', serviceId)}/sessions/count`,
+                ),
+            ),
             checkAdmin: request => this.requestJson<AdminCheckResponse>('POST', '/user/check', { jsonBody: request }),
             startContainer: serviceId => this.requestNoContent('POST', this.actionPath('/user/containers', serviceId, 'start'), { timeoutMs: DEFAULT_LIFECYCLE_TIMEOUT_MS }),
             stopContainer: serviceId => this.requestNoContent('POST', this.actionPath('/user/containers', serviceId, 'stop'), { timeoutMs: DEFAULT_LIFECYCLE_TIMEOUT_MS }),
@@ -426,6 +438,18 @@ export class RestClient {
             listOrphanContainers: () => this.requestJson<OrphanContainerListResponse>('GET', '/admin/containers/orphans'),
             deleteOrphanContainers: request => this.requestNoContent('POST', '/admin/containers/orphans/delete', { jsonBody: request }),
             getContainer: serviceId => this.requestJson<AdminContainerResponse>('GET', this.servicePath('/admin/containers', serviceId)),
+            getRenewSettings: async () => normalizeRenewSettingsResponse(
+                await this.requestJson<unknown>('GET', '/admin/containers/renew', {
+                    headers: this.adminOperatorHeaders(),
+                }),
+            ),
+            setRenewSettings: async request => {
+                validateRenewSettingsRequest(request);
+                return normalizeRenewSettingsResponse(await this.requestJson<unknown>('POST', '/admin/containers/renew', {
+                    headers: this.adminOperatorHeaders(),
+                    jsonBody: request,
+                }));
+            },
             getContainerLog: serviceId => this.requestText('GET', `${this.servicePath('/admin/containers', serviceId)}/log`),
             startContainer: serviceId => this.requestNoContent('POST', this.actionPath('/admin/containers', serviceId, 'start'), { timeoutMs: DEFAULT_LIFECYCLE_TIMEOUT_MS }),
             stopContainer: serviceId => this.requestNoContent('POST', this.actionPath('/admin/containers', serviceId, 'stop'), { timeoutMs: DEFAULT_LIFECYCLE_TIMEOUT_MS }),
@@ -756,6 +780,69 @@ function normalizeContainerStatus(response: ContainerStatusResponse): ContainerS
         ...response,
         git_fin_status: response.git_fin_status ?? 'pending',
     };
+}
+
+function normalizeSessionCountResponse(value: unknown): SessionCountResponse {
+    const fields = ['total', 'idle', 'busy', 'retry', 'unknown'] as const;
+    if (!isRecord(value) || fields.some(field => !isNonNegativeInteger(value[field]))) {
+        throw new RestClientError(
+            'response',
+            REST_ERROR_CODES.INVALID_RESPONSE,
+            '后端 云端沙箱 服务返回了无效的会话计数响应',
+        );
+    }
+
+    const total = value.total as number;
+    const countSum = (value.idle as number) + (value.busy as number) + (value.retry as number) + (value.unknown as number);
+    if (!Number.isSafeInteger(countSum) || countSum !== total) {
+        throw new RestClientError(
+            'response',
+            REST_ERROR_CODES.INVALID_RESPONSE,
+            '后端 云端沙箱 服务返回了无效的会话计数响应',
+        );
+    }
+
+    return {
+        total,
+        idle: value.idle as number,
+        busy: value.busy as number,
+        retry: value.retry as number,
+        unknown: value.unknown as number,
+    };
+}
+
+function normalizeRenewSettingsResponse(value: unknown): RenewSettingsResponse {
+    if (!isRecord(value)
+        || !isPositiveInteger(value.renew_time)
+        || !isPositiveInteger(value.renew_max)) {
+        throw new RestClientError(
+            'response',
+            REST_ERROR_CODES.INVALID_RESPONSE,
+            '后端 云端沙箱 管理服务返回了无效的自动续期配置',
+        );
+    }
+    return {
+        renew_time: value.renew_time,
+        renew_max: value.renew_max,
+    };
+}
+
+function validateRenewSettingsRequest(request: RenewSettingsRequest): void {
+    if (!isPositiveInteger(request.renew_time) || !isPositiveInteger(request.renew_max)) {
+        throw new RestClientError(
+            'request',
+            REST_ERROR_CODES.REQUEST,
+            '自动续期时长和最高续期次数必须是正整数',
+        );
+    }
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 function normalizeVolumeStatus(value: unknown): VolumeStatusResponse {

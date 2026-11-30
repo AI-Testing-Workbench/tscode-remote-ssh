@@ -756,6 +756,7 @@ function createUserApi(): UserRestApi {
         getGiteeUrlHistory: vi.fn(async () => ({ gitee_urls: [] })),
         getContainerStatuses: vi.fn(async () => ({ containers: [] })),
         getContainer: vi.fn(async () => containerStatus('service-1', 'running')),
+        getSessionCount: vi.fn(async () => ({ total: 0, idle: 0, busy: 0, retry: 0, unknown: 0 })),
         checkAdmin: vi.fn(async () => ({ admin: false, limit: 'user' as const })),
         startContainer: vi.fn(async () => undefined),
         stopContainer: vi.fn(async () => undefined),

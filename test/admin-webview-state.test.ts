@@ -304,6 +304,8 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     taskFieldsRow: FakeElement;
     defaultImageHint: FakeElement;
     createButton: FakeElement;
+    renewalTime: FakeElement;
+    renewalMax: FakeElement;
 } {
     const document = new FakeDocument();
     const form = new FakeElement('div', { 'data-form': 'createContainer' });
@@ -397,6 +399,9 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     const createButton = new FakeElement('button', { 'data-action': 'createContainer' });
     const whitelistForm = new FakeElement('div', { 'data-form': 'whitelistUser' });
     const whitelistUserId = new FakeElement('input', { 'data-field': 'user_id', 'data-persist-key': 'whitelist.user_id', type: 'text' });
+    const renewSettingsForm = new FakeElement('section', { 'data-form': 'setRenewSettings' });
+    const renewalTime = new FakeElement('input', { 'data-field': 'renew_time', 'data-persist-key': 'renew.renew_time', type: 'number', value: '24' });
+    const renewalMax = new FakeElement('input', { 'data-field': 'renew_max', 'data-persist-key': 'renew.renew_max', type: 'number', value: '3' });
     const outside = new FakeElement('button');
     imageOptions[1]?.setAttribute('data-select-search-text', `${imageValues[1]} (默认镜像)`);
 
@@ -436,8 +441,11 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     form.appendChild(createButton);
     form.appendChild(submitLabel);
     whitelistForm.appendChild(whitelistUserId);
+    renewSettingsForm.appendChild(renewalTime);
+    renewSettingsForm.appendChild(renewalMax);
     document.appendChild(form);
     document.appendChild(whitelistForm);
+    document.appendChild(renewSettingsForm);
     document.appendChild(outside);
     return {
         document,
@@ -477,6 +485,8 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
         taskFieldsRow,
         defaultImageHint,
         createButton,
+        renewalTime,
+        renewalMax,
     };
 }
 
@@ -505,6 +515,28 @@ function createLogDocument(): {
     document.appendChild(row);
     document.appendChild(modal);
     return { document, modal, title, content, logButton, closeButton };
+}
+
+function createRenewSettingsDocument(renewTime = '24', renewMax = '3'): {
+    document: FakeDocument;
+    renewTime: FakeElement;
+    renewMax: FakeElement;
+    validation: FakeElement;
+    save: FakeElement;
+} {
+    const document = new FakeDocument();
+    const form = new FakeElement('section', { 'data-form': 'setRenewSettings' });
+    const renewTimeField = new FakeElement('input', { 'data-field': 'renew_time', value: renewTime, type: 'number' });
+    const renewMaxField = new FakeElement('input', { 'data-field': 'renew_max', value: renewMax, type: 'number' });
+    const validation = new FakeElement('p', { 'data-renew-settings-validation': '' });
+    const save = new FakeElement('button', { 'data-action': 'setRenewSettings' });
+    validation.hidden = true;
+    form.appendChild(renewTimeField);
+    form.appendChild(renewMaxField);
+    form.appendChild(validation);
+    form.appendChild(save);
+    document.appendChild(form);
+    return { document, renewTime: renewTimeField, renewMax: renewMaxField, validation, save };
 }
 
 function createCollapsibleDocument(): { document: FakeDocument; uploadCard: FakeElement; createCard: FakeElement } {
@@ -538,6 +570,10 @@ describe('Admin Webview state', () => {
         first.document.dispatch('change', first.image);
         first.whitelistUserId.value = 'user-2';
         first.document.dispatch('input', first.whitelistUserId);
+        first.renewalTime.value = '48';
+        first.document.dispatch('input', first.renewalTime);
+        first.renewalMax.value = '5';
+        first.document.dispatch('input', first.renewalMax);
         first.document.activeElement = first.giteeUser;
         first.giteeUser.selectionStart = 2;
         first.giteeUser.selectionEnd = 5;
@@ -553,6 +589,8 @@ describe('Admin Webview state', () => {
                 'upload.autoPush': false,
                 'create.image': 'image-2',
                 'whitelist.user_id': 'user-2',
+                'renew.renew_time': '48',
+                'renew.renew_max': '5',
             },
         });
 
@@ -573,6 +611,8 @@ describe('Admin Webview state', () => {
         expect(second.image.value).toBe('image-2');
         expect(second.imageLabel.textContent).toBe('image-2');
         expect(second.whitelistUserId.value).toBe('user-2');
+        expect(second.renewalTime.value).toBe('48');
+        expect(second.renewalMax.value).toBe('5');
     });
 
     it('enables repository fields only for Gitee binding modes', () => {
@@ -890,6 +930,39 @@ describe('Admin Webview state', () => {
         expect(action.classList.contains('is-loading')).toBe(true);
         runtime.dispatchMessage({ command: 'operationComplete', action: 'refresh', requestId: '1' });
         expect(action.classList.contains('is-loading')).toBe(false);
+    });
+
+    it('rejects invalid renewal values in the Webview before posting and accepts positive safe integers', () => {
+        for (const invalidValue of ['', 'abc', '0', '-1', '1.5', '9007199254740992']) {
+            const form = createRenewSettingsDocument('24', invalidValue);
+            const runtime = runScript(form.document, {});
+            form.document.dispatch('click', form.save);
+
+            expect(runtime.messages.some(message => (message as { command?: string }).command === 'setRenewSettings')).toBe(false);
+            expect(form.renewMax.getAttribute('aria-invalid')).toBe('true');
+            expect(form.validation.hidden).toBe(false);
+            expect(form.validation.textContent).toContain('必须是正整数');
+            expect(form.document.activeElement).toBe(form.renewMax);
+        }
+
+        const form = createRenewSettingsDocument('24', '3');
+        const runtime = runScript(form.document, {});
+        form.document.dispatch('click', form.save);
+
+        expect(runtime.messages).toContainEqual(expect.objectContaining({
+            command: 'setRenewSettings',
+            renew_time: '24',
+            renew_max: '3',
+            requestId: '1',
+        }));
+        expect(form.validation.hidden).toBe(true);
+
+        const orphanDocument = new FakeDocument();
+        const orphanSave = new FakeElement('button', { 'data-action': 'setRenewSettings' });
+        orphanDocument.appendChild(orphanSave);
+        const orphanRuntime = runScript(orphanDocument, {});
+        orphanDocument.dispatch('click', orphanSave);
+        expect(orphanRuntime.messages.some(message => (message as { command?: string }).command === 'setRenewSettings')).toBe(false);
     });
 
     it('does not restore a focus that was released before the page refreshes', () => {

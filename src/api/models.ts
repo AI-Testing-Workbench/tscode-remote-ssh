@@ -73,6 +73,7 @@ export interface ContainerStatusResponse {
     novnc_url?: string | null;
     status: string;
     git_fin_status?: string;
+    renew_count?: number;
     endpoint?: string | null;
     started_at?: string | null;
     expires_at?: string | null;
@@ -169,6 +170,7 @@ export interface AdminContainerResponse {
     novnc_url?: string | null;
     status: string;
     git_fin_status?: string;
+    renew_count?: number;
     endpoint?: string | null;
     started_at?: string | null;
     expires_at?: string | null;
@@ -193,7 +195,7 @@ export interface AdminContainerResponse {
     task_type: number | null;
 }
 
-export type AdminCreateContainerResponse = Omit<AdminContainerResponse, 'git_fin_status'>;
+export type AdminCreateContainerResponse = Omit<AdminContainerResponse, 'git_fin_status' | 'renew_count'>;
 
 export interface AdminContainerListResponse {
     containers: AdminContainerResponse[];
@@ -262,6 +264,21 @@ export interface ContainerLimitResponse {
     memory: number;
     delete_failed_container: boolean;
 }
+
+export interface SessionCountResponse {
+    total: number;
+    idle: number;
+    busy: number;
+    retry: number;
+    unknown: number;
+}
+
+export interface RenewSettingsRequest {
+    renew_time: number;
+    renew_max: number;
+}
+
+export type RenewSettingsResponse = RenewSettingsRequest;
 
 export interface ImageReferenceRequest {
     full_name: string;

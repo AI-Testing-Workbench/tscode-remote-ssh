@@ -10,6 +10,7 @@ import {
     ContainerLimitRequest,
     ExpirationRequest,
     ImageDeleteRequest,
+    RenewSettingsRequest,
     UploadImageFileInput,
     VolumeStatusResponse,
 } from './api/models';
@@ -51,7 +52,7 @@ type UserIdSource = Pick<UserIdProvider, 'getCurrentUserId'>;
 type PanelLogger = Pick<Log, 'error'>;
 type ShowOpenDialog = (options?: vscode.OpenDialogOptions) => Thenable<vscode.Uri[] | undefined>;
 type AdminApiFactory = (baseUrl: string, operatorUserId: string) => AdminRestApi;
-type AdminData = Pick<AdminPanelState, 'images' | 'defaultImages' | 'containers' | 'orphanContainerIds' | 'stats' | 'limit' | 'whitelistUsers' | 'adminUsers'>;
+type AdminData = Pick<AdminPanelState, 'images' | 'defaultImages' | 'containers' | 'orphanContainerIds' | 'stats' | 'limit' | 'renewSettings' | 'whitelistUsers' | 'adminUsers'>;
 type FileBrowserBridgeFactory = Pick<FileBrowserBridge, 'createSession' | 'dispose'>;
 type AdminContainerConfig = Pick<ContainerConfig, 'read' | 'list' | 'upsertContainer' | 'write'>;
 type ContainerConnectHandler = (host: string, giteeRepository?: string) => void | boolean | Promise<void | boolean>;
@@ -359,6 +360,17 @@ export class AdminPanel implements vscode.Disposable {
         this.operationGeneration = undefined;
     }
 
+    private setRenewSettingsError(panel: vscode.WebviewPanel, generation: number, error: unknown): void {
+        const current = this.state.renewSettings;
+        this.state.renewSettings = {
+            status: 'error',
+            renew_time: current?.renew_time,
+            renew_max: current?.renew_max,
+            error: getRenewSettingsErrorMessage(error),
+        };
+        this.postAdminUpdate(panel, generation);
+    }
+
     private async authorize(panel: vscode.WebviewPanel, generation: number, showError = true): Promise<AdminRestApi | undefined> {
         let baseUrl = '';
         try {
@@ -555,6 +567,15 @@ export class AdminPanel implements vscode.Disposable {
             case 'setLimit':
                 await adminApi.setContainerLimit(toLimitRequest(message));
                 return true;
+            case 'setRenewSettings':
+                try {
+                    await adminApi.setRenewSettings(toRenewSettingsRequest(message));
+                    return true;
+                } catch (error) {
+                    console.error('管理员自动续期配置保存失败', error);
+                    this.setRenewSettingsError(panel, generation, error);
+                    return false;
+                }
             case 'toggleFailedContainerDeletion':
                 {
                     const limit = this.state.limit;
@@ -1340,6 +1361,7 @@ const ADMIN_ACTIONS = new Set([
     'deleteImage',
     'createContainer',
     'setLimit',
+    'setRenewSettings',
     'toggleFailedContainerDeletion',
     'deleteOrphanContainers',
     'getContainerLog',
@@ -1364,6 +1386,7 @@ function createInitialState(): AdminPanelState {
         defaultImages: ADMIN_DEFAULT_IMAGE_GROUPS.map(entry => ({ type: entry.type, fullName: null })),
         containers: [],
         orphanContainerIds: [],
+        renewSettings: { status: 'loading' },
         whitelistUsers: [],
         adminUsers: [],
         volume: { status: 'idle' },
@@ -1381,13 +1404,18 @@ async function loadAdminData(adminApi: AdminRestApi, logger?: PanelLogger): Prom
         }
     };
 
-    const [images, defaultImages, containers, orphanContainers, stats, limit, whitelistUsers, adminUsers] = await Promise.all([
+    const renewSettingsRequest = request('自动续期配置', () => adminApi.getRenewSettings()).then(
+        settings => ({ status: 'ready' as const, ...settings }),
+        error => ({ status: 'error' as const, error: getRenewSettingsErrorMessage(error) }),
+    );
+    const [images, defaultImages, containers, orphanContainers, stats, limit, renewSettings, whitelistUsers, adminUsers] = await Promise.all([
         request('镜像列表', () => adminApi.listImages()),
         request('默认镜像', () => loadDefaultImages(adminApi)),
         request('容器列表', () => adminApi.listContainers()),
         request('孤儿容器列表', () => adminApi.listOrphanContainers()),
         request('服务状态', () => adminApi.getState()),
         request('容器数量限制', () => adminApi.getContainerLimit()),
+        renewSettingsRequest,
         request('白名单用户列表', () => adminApi.listWhitelistUsers()),
         request('管理员用户列表', () => adminApi.listAdminUsers()),
     ]);
@@ -1398,6 +1426,7 @@ async function loadAdminData(adminApi: AdminRestApi, logger?: PanelLogger): Prom
         orphanContainerIds: orphanContainers.container_ids,
         stats,
         limit,
+        renewSettings,
         whitelistUsers: whitelistUsers.user_ids,
         adminUsers: adminUsers.user_ids,
     };
@@ -1516,6 +1545,7 @@ function hasAdminDataChanged(previous: AdminPanelState, next: AdminData): boolea
         orphanContainerIds: previous.orphanContainerIds,
         stats: previous.stats,
         limit: previous.limit,
+        renewSettings: previous.renewSettings,
         whitelistUsers: previous.whitelistUsers,
         adminUsers: previous.adminUsers,
     }) !== JSON.stringify(next);
@@ -1630,6 +1660,31 @@ function toLimitRequest(message: Record<string, unknown>): ContainerLimitRequest
         cpu: requirePositiveNumber(message.cpu, 'CPU'),
         memory: requirePositiveInteger(message.memory, '内存'),
     };
+}
+
+function toRenewSettingsRequest(message: Record<string, unknown>): RenewSettingsRequest {
+    return {
+        renew_time: requireSafePositiveInteger(message.renew_time, '自动续期时长'),
+        renew_max: requireSafePositiveInteger(message.renew_max, '最大自动续期次数'),
+    };
+}
+
+function requireSafePositiveInteger(value: unknown, label: string): number {
+    const number = requireNumber(value, label);
+    if (!Number.isSafeInteger(number) || number <= 0) {
+        throw new AdminPanelInputValidationError(`${label}必须是正整数`);
+    }
+    return number;
+}
+
+function getRenewSettingsErrorMessage(error: unknown): string {
+    if (error instanceof RestClientError) {
+        return formatRestClientError(error);
+    }
+    if (error instanceof Error && error.message.trim()) {
+        return error.message.trim();
+    }
+    return '自动续期配置读取失败，请刷新后重试。';
 }
 
 function toExpirationRequest(message: Record<string, unknown>): ExpirationRequest {

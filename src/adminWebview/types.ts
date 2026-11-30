@@ -24,6 +24,13 @@ export interface AdminDefaultImage {
     fullName: string | null;
 }
 
+export interface AdminRenewSettingsState {
+    status: 'loading' | 'ready' | 'error';
+    renew_time?: number;
+    renew_max?: number;
+    error?: string;
+}
+
 export interface AdminPanelState {
     status: AdminPageStatus;
     activeTab: AdminTab;
@@ -37,6 +44,7 @@ export interface AdminPanelState {
     orphanContainerIds: string[];
     stats?: AdminStateResponse;
     limit?: ContainerLimitResponse;
+    renewSettings?: AdminRenewSettingsState;
     whitelistUsers: string[];
     adminUsers: string[];
     volume?: AdminVolumeState;

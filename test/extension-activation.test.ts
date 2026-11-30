@@ -64,6 +64,9 @@ vi.mock('../src/sidebarView', () => ({
         public update(): void {
         }
 
+        public updateSessionCount(): void {
+        }
+
         public dispose(): void {
         }
     },

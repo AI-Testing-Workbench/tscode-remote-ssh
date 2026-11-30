@@ -14,7 +14,7 @@ import {
     defaultImageGroupLabel,
     defaultImageTypeForContainer,
 } from './containerTypes';
-import type { AdminDefaultImage, AdminPanelState, AdminTab, AdminVolumeState } from './types';
+import type { AdminDefaultImage, AdminPanelState, AdminRenewSettingsState, AdminTab, AdminVolumeState } from './types';
 
 interface SelectOption {
     value: string;
@@ -87,6 +87,7 @@ function renderReadyPage(state: AdminPanelState): string {
         ${renderStats(state.stats, state.limit, state.orphanContainerIds)}
         ${renderDefaultBanners(state.defaultImages, state.images)}
         ${renderLimitForm(state.limit)}
+        ${renderRenewSettingsForm(state.renewSettings)}
         <nav class="tab-bar" data-patch-key="tab-bar">
             ${renderTabButton('images', '镜像管理', state.activeTab)}
             ${renderTabButton('containers', '容器管理', state.activeTab)}
@@ -522,6 +523,34 @@ function renderLimitForm(limit: ContainerLimitResponse | undefined): string {
     </div>`;
 }
 
+function renderRenewSettingsForm(settings: AdminRenewSettingsState | undefined): string {
+    const current = settings ?? { status: 'loading' as const };
+    const hasValues = Number.isSafeInteger(current.renew_time) && (current.renew_time ?? 0) > 0
+        && Number.isSafeInteger(current.renew_max) && (current.renew_max ?? 0) > 0;
+    const error = current.status === 'error'
+        ? `<p class="renew-settings-error" role="alert">${escapeHtml(current.error ?? '自动续期配置读取失败，请刷新重试。')}</p>`
+        : '';
+
+    if (!hasValues) {
+        const message = current.status === 'loading'
+            ? '<p class="renew-settings-status">正在读取自动续期配置...</p>'
+            : error || '<p class="renew-settings-error" role="alert">自动续期配置不可用，请刷新重试。</p>';
+        return `<section class="renew-settings-card overview-card" data-patch-key="renew-settings-card">
+            <div><h3>自动续期功能配置</h3><p>配置保护性自动续期的时长与次数上限</p></div>
+            ${message}
+        </section>`;
+    }
+
+    return `<section class="renew-settings-card overview-card" data-patch-key="renew-settings-card" data-form="setRenewSettings">
+        <div><h3>自动续期功能配置</h3><p>配置保护性自动续期的时长与次数上限</p></div>
+        ${error}
+        <label>自动续期时长 (小时)<input data-field="renew_time" data-persist-key="renew.renew_time" type="number" min="1" step="1" inputmode="numeric" required value="${current.renew_time}"></label>
+        <label>最高续期次数<input data-field="renew_max" data-persist-key="renew.renew_max" type="number" min="1" step="1" inputmode="numeric" required value="${current.renew_max}"></label>
+        <button class="tonal-button" type="button" data-action="setRenewSettings">保存</button>
+        <p class="renew-settings-client-error" data-renew-settings-validation role="alert" aria-live="polite" hidden></p>
+    </section>`;
+}
+
 function formatResourceLimit(value: number | undefined, unit: string): string {
     return typeof value === 'number' && Number.isFinite(value) ? `${value} ${unit}` : '--';
 }
@@ -582,6 +611,9 @@ function renderContainerRow(container: AdminContainerResponse, processing: boole
     const connectDisabled = deleted || status === 'business_deleted' || status === 'processing'
         || processing || !container.endpoint?.trim();
     const artifactDisabled = !container.file_share_url?.trim();
+    const renewalCountLabel = Number.isSafeInteger(container.renew_count) && (container.renew_count ?? 0) > 0
+        ? ` (已续期 ${container.renew_count} 次)`
+        : '';
     const lifecycle = deleted
         ? { label: '删除时间', value: formatDateTime(container.deleted_at) || '未删除' }
         : { label: '删除时间 (计划)', value: container.expires_at ? formatDateTime(container.expires_at) : '永不过期' };
@@ -616,7 +648,7 @@ function renderContainerRow(container: AdminContainerResponse, processing: boole
                 ${containerDetail('授权使用通用码云账户', container.authorize_general_account ? '是' : '否')}
             </div>
             <div class="container-info-row">
-                ${containerDetail('启动时间', formatDateTime(container.started_at) || '未启动')}
+                ${containerDetail(`启动时间${renewalCountLabel}`, formatDateTime(container.started_at) || '未启动')}
                 ${containerDetail(lifecycle.label, lifecycle.value)}
             </div>
             <div class="container-info-row">
@@ -858,7 +890,7 @@ h3 { margin: 0 0 5px; font-size: 14px; }
 .tab-button:hover, .tab-button.active { color: var(--text); background: var(--surface-soft); }
 .tab-button.active { border-bottom-color: var(--primary); font-weight: 700; }
 .tab-panel { min-width: 0; animation: panel-enter .22s ease both; }
-.overview-card, .default-banner, .inline-form, .form-card, .limit-card, .image-upload-card, .resource-row { border: 1px solid var(--outline); border-radius: 12px; background: var(--surface-raised); transition: border-color .18s ease, background-color .18s ease, box-shadow .18s ease, transform .18s ease; }
+.overview-card, .default-banner, .inline-form, .form-card, .limit-card, .renew-settings-card, .image-upload-card, .resource-row { border: 1px solid var(--outline); border-radius: 12px; background: var(--surface-raised); transition: border-color .18s ease, background-color .18s ease, box-shadow .18s ease, transform .18s ease; }
 .resource-row:hover { transform: translateY(-1px); box-shadow: 0 8px 20px rgba(0, 0, 0, .18); }
 .stats-grid { display: grid; gap: 10px; margin-bottom: 10px; }
 .service-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -902,6 +934,12 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 .limit-card > div { display: flex; flex-direction: column; justify-content: center; align-self: stretch; }
 .limit-card p { margin-bottom: 0; color: var(--muted); font-size: 11px; }
 .limit-card .tonal-button { min-width: 112px; min-height: 40px; padding: 0 18px; }
+.renew-settings-card { display: grid; grid-template-columns: minmax(230px, 1.4fr) repeat(2, minmax(120px, 1fr)) auto; align-items: center; gap: 12px; margin-bottom: 20px; padding: 14px; }
+.renew-settings-card > div { display: flex; flex-direction: column; justify-content: center; align-self: stretch; }
+.renew-settings-card p { margin: 0; color: var(--muted); font-size: 11px; }
+.renew-settings-card .renew-settings-error, .renew-settings-card .renew-settings-status, .renew-settings-card .renew-settings-client-error { grid-column: 1 / -1; }
+.renew-settings-card .renew-settings-error, .renew-settings-card .renew-settings-client-error { color: var(--danger); font-size: 12px; }
+.renew-settings-card .tonal-button { min-width: 112px; min-height: 40px; padding: 0 18px; }
 .select-wrap { position: relative; display: block; min-width: 0; border: 1px solid var(--outline); border-radius: 10px; background: var(--surface); transition: border-color .15s ease, box-shadow .15s ease; }
 .select-wrap:hover { border-color: var(--primary); }
 .select-wrap:focus-within { border-color: var(--primary); box-shadow: 0 0 0 2px var(--surface-soft); }
@@ -1072,9 +1110,11 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
     *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
 @media (max-width: 980px) {
-    .limit-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .limit-card, .renew-settings-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .limit-card > div { grid-column: 1 / -1; }
     .limit-card .tonal-button { justify-self: end; }
+    .renew-settings-card > div { grid-column: 1 / -1; }
+    .renew-settings-card .tonal-button { justify-self: end; }
     .image-row { align-items: flex-start; flex-wrap: wrap; }
     .image-row .row-actions { flex: 1 1 100%; justify-content: flex-start; }
     .gitee-option-row { grid-template-columns: 130px minmax(0, 1fr); }
@@ -1100,9 +1140,11 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
     .pagination { margin-left: 0; }
 }
 @media (max-width: 520px) {
-    .limit-card { grid-template-columns: 1fr; }
+    .limit-card, .renew-settings-card { grid-template-columns: 1fr; }
     .limit-card > div { grid-column: auto; }
     .limit-card .tonal-button { justify-self: stretch; }
+    .renew-settings-card > div { grid-column: auto; }
+    .renew-settings-card .tonal-button { justify-self: stretch; }
     .list-controls { align-items: stretch; }
     .pagination { width: 100%; justify-content: space-between; }
 }
@@ -1116,7 +1158,7 @@ body.vscode-high-contrast { color-scheme: dark; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; padding-bottom: 10px; margin: 24px 0 14px; border-bottom: 1px solid var(--outline); }
 .tab-panel { border-top: 1px solid var(--outline); padding-top: 6px; }
 .stats-grid { margin-bottom: 10px; }
-.overview-card, .default-banner, .inline-form, .form-card, .limit-card, .image-upload-card, .resource-row { border-width: 1px; }
+.overview-card, .default-banner, .inline-form, .form-card, .limit-card, .renew-settings-card, .image-upload-card, .resource-row { border-width: 1px; }
 .overview-card, .inline-form, .form-card, .limit-card, .image-upload-card { box-shadow: 0 1px 2px rgb(0 0 0 / 10%); }
 .limit-card { border-color: var(--outline); }
 .resource-row { border-color: var(--outline); box-shadow: 0 1px 0 rgb(0 0 0 / 14%); }

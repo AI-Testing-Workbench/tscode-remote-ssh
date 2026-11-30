@@ -78,6 +78,159 @@ describe('ContainerSync', () => {
         expect(text).toContain('UserKnownHostsFile /dev/null');
     });
 
+    it('publishes eligible session counts asynchronously without waiting for the count endpoint', async () => {
+        const store = await createStore();
+        let resolveCount: ((count: { total: number; idle: number; busy: number; retry: number; unknown: number }) => void) | undefined;
+        const getSessionCount = vi.fn(() => new Promise<{ total: number; idle: number; busy: number; retry: number; unknown: number }>(resolve => {
+            resolveCount = resolve;
+        }));
+        const onSync = vi.fn();
+        const onSessionCountUpdate = vi.fn();
+        const sync = createSync(store, {
+            getContainerStatuses: async () => ({ containers: [{
+                ...status('session-1', 'running', '10.0.0.1:22', '', ''),
+                git_fin_status: 'initialized',
+            }] }),
+            getSessionCount,
+        }, {}, undefined, onSync, undefined, onSessionCountUpdate);
+
+        const result = await sync.sync();
+
+        expect(result.containers[0].sessionCount).toBeUndefined();
+        await vi.waitFor(() => expect(getSessionCount).toHaveBeenCalledWith('session-1'));
+        expect(onSync).toHaveBeenCalledOnce();
+        expect(onSessionCountUpdate).not.toHaveBeenCalled();
+
+        const count = { total: 3, idle: 1, busy: 1, retry: 1, unknown: 0 };
+        resolveCount?.(count);
+        await vi.waitFor(() => expect(onSessionCountUpdate).toHaveBeenCalledWith('session-1', count));
+    });
+
+    it('requests session counts only for running services with initialized Git state', async () => {
+        const store = await createStore();
+        const getSessionCount = vi.fn(async () => ({ total: 0, idle: 0, busy: 0, retry: 0, unknown: 0 }));
+        const sync = createSync(store, {
+            getContainerStatuses: async () => ({ containers: [
+                { ...status('pending-git', 'running', '10.0.0.1:22', '', ''), git_fin_status: 'pending' },
+                status('missing-git', 'running', '10.0.0.3:22', '', ''),
+                { ...status('stopped', 'stopped', null, '', ''), git_fin_status: 'initialized' },
+                { ...status('failed', 'failed', '10.0.0.2:22', '', ''), git_fin_status: 'initialized' },
+            ] }),
+            getSessionCount,
+        });
+
+        await sync.sync();
+        await Promise.resolve();
+
+        expect(getSessionCount).not.toHaveBeenCalled();
+    });
+
+    it('ignores a pending session count after the service disappears from the remote catalog', async () => {
+        const store = await createStore();
+        let serviceExists = true;
+        let resolveCount: ((count: { total: number; idle: number; busy: number; retry: number; unknown: number }) => void) | undefined;
+        const getSessionCount = vi.fn(() => new Promise<{ total: number; idle: number; busy: number; retry: number; unknown: number }>(resolve => {
+            resolveCount = resolve;
+        }));
+        const onSessionCountUpdate = vi.fn();
+        const sync = createSync(store, {
+            getContainerStatuses: async () => ({
+                containers: serviceExists ? [{
+                    ...status('session-removed', 'running', '10.0.0.1:22', '', ''),
+                    git_fin_status: 'initialized',
+                }] : [],
+            }),
+            getSessionCount,
+        }, {}, undefined, undefined, undefined, onSessionCountUpdate);
+
+        await sync.sync();
+        await vi.waitFor(() => expect(getSessionCount).toHaveBeenCalledOnce());
+        serviceExists = false;
+        const removed = await sync.sync();
+        resolveCount?.({ total: 1, idle: 1, busy: 0, retry: 0, unknown: 0 });
+        await Promise.resolve();
+
+        expect(removed.containers[0]).toMatchObject({ serviceId: 'session-removed', status: 'missing' });
+        expect(removed.containers[0].sessionCount).toBeUndefined();
+        expect(onSessionCountUpdate).not.toHaveBeenCalled();
+    });
+
+    it('clears a cached session count when its refresh request fails', async () => {
+        const store = await createStore();
+        const count = { total: 1, idle: 1, busy: 0, retry: 0, unknown: 0 };
+        const getSessionCount = vi.fn()
+            .mockResolvedValueOnce(count)
+            .mockRejectedValueOnce(new Error('session count unavailable'));
+        const onSync = vi.fn();
+        const onSessionCountUpdate = vi.fn();
+        const sync = createSync(store, {
+            getContainerStatuses: async () => ({ containers: [{
+                ...status('session-failure', 'running', '10.0.0.1:22', '', ''),
+                git_fin_status: 'initialized',
+            }] }),
+            getSessionCount,
+        }, {}, undefined, onSync, undefined, onSessionCountUpdate);
+
+        await sync.sync();
+        await vi.waitFor(() => expect(onSessionCountUpdate).toHaveBeenCalledWith('session-failure', count));
+        await sync.sync();
+        await vi.waitFor(() => expect(onSessionCountUpdate).toHaveBeenLastCalledWith('session-failure', undefined));
+        expect(onSync.mock.calls[1][0].containers[0].sessionCount).toEqual(count);
+    });
+
+    it('ignores stale session count results after initialization eligibility is lost', async () => {
+        const store = await createStore();
+        let initialized = true;
+        let resolveCount: ((count: { total: number; idle: number; busy: number; retry: number; unknown: number }) => void) | undefined;
+        const getSessionCount = vi.fn(() => new Promise<{ total: number; idle: number; busy: number; retry: number; unknown: number }>(resolve => {
+            resolveCount = resolve;
+        }));
+        const onSessionCountUpdate = vi.fn();
+        const sync = createSync(store, {
+            getContainerStatuses: async () => ({ containers: [{
+                ...status('session-stale', 'running', '10.0.0.1:22', '', ''),
+                git_fin_status: initialized ? 'initialized' : 'pending',
+            }] }),
+            getSessionCount,
+        }, {}, undefined, undefined, undefined, onSessionCountUpdate);
+
+        await sync.sync();
+        await vi.waitFor(() => expect(getSessionCount).toHaveBeenCalledOnce());
+        initialized = false;
+        const ineligible = await sync.sync();
+        resolveCount?.({ total: 1, idle: 1, busy: 0, retry: 0, unknown: 0 });
+        await Promise.resolve();
+
+        expect(ineligible.containers[0].sessionCount).toBeUndefined();
+        expect(onSessionCountUpdate).not.toHaveBeenCalled();
+    });
+
+    it('deduplicates in-flight session requests and ignores results after disposal', async () => {
+        const store = await createStore();
+        let resolveCount: ((count: { total: number; idle: number; busy: number; retry: number; unknown: number }) => void) | undefined;
+        const getSessionCount = vi.fn(() => new Promise<{ total: number; idle: number; busy: number; retry: number; unknown: number }>(resolve => {
+            resolveCount = resolve;
+        }));
+        const onSessionCountUpdate = vi.fn();
+        const sync = createSync(store, {
+            getContainerStatuses: async () => ({ containers: [{
+                ...status('session-disposed', 'running', '10.0.0.1:22', '', ''),
+                git_fin_status: 'initialized',
+            }] }),
+            getSessionCount,
+        }, {}, undefined, undefined, undefined, onSessionCountUpdate);
+
+        await sync.sync();
+        await vi.waitFor(() => expect(getSessionCount).toHaveBeenCalledOnce());
+        await sync.sync();
+        expect(getSessionCount).toHaveBeenCalledOnce();
+        sync.dispose();
+        resolveCount?.({ total: 1, idle: 1, busy: 0, retry: 0, unknown: 0 });
+        await Promise.resolve();
+
+        expect(onSessionCountUpdate).not.toHaveBeenCalled();
+    });
+
     it('keeps remote response order and appends local history in SSH config order', async () => {
         const store = await createStore();
         const document = await store.read();
@@ -1119,11 +1272,12 @@ function emptyBatch(): Pick<UserRestApi, 'getContainerStatuses'> {
 
 function createSync(
     store: ContainerConfig,
-    api: Pick<UserRestApi, 'getContainerStatuses'>,
+    api: Pick<UserRestApi, 'getContainerStatuses'> & Partial<Pick<UserRestApi, 'getSessionCount'>>,
     settings: Partial<ReturnType<NonNullable<ContainerSyncOptionsForTest['getSettings']>>> = {},
     operationRegistry?: ContainerOperationRegistry,
     onSync?: ConstructorParameters<typeof ContainerSync>[0]['onSync'],
     onInvalidEndpoint?: ConstructorParameters<typeof ContainerSync>[0]['onInvalidEndpoint'],
+    onSessionCountUpdate?: ConstructorParameters<typeof ContainerSync>[0]['onSessionCountUpdate'],
 ): ContainerSync {
     return new ContainerSync({
         config: store,
@@ -1141,6 +1295,7 @@ function createSync(
         }),
         operationRegistry,
         onSync,
+        onSessionCountUpdate,
         onInvalidEndpoint,
         now: () => new Date('2026-09-01T00:00:00.000Z'),
     });

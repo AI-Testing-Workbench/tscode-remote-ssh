@@ -608,6 +608,31 @@ const startLoading = button => {
     return true;
 };
 
+const validateRenewSettingsForm = form => {
+    const fields = ['renew_time', 'renew_max'].map(name => form?.querySelector('[data-field="' + name + '"]'));
+    const invalidIndex = fields.findIndex(field => !field || !String(field.value).trim()
+        || !Number.isSafeInteger(Number(field.value)) || Number(field.value) <= 0);
+    const error = form?.querySelector('[data-renew-settings-validation]');
+    fields.forEach((field, index) => {
+        if (!field) return;
+        if (index === invalidIndex) field.setAttribute('aria-invalid', 'true');
+        else field.removeAttribute('aria-invalid');
+    });
+    if (invalidIndex !== -1) {
+        if (error) {
+            error.textContent = '自动续期时长和最大自动续期次数必须是正整数。';
+            error.hidden = false;
+        }
+        fields[invalidIndex]?.focus?.();
+        return false;
+    }
+    if (error) {
+        error.textContent = '';
+        error.hidden = true;
+    }
+    return true;
+};
+
 const compareRows = (left, right, sortKey, direction) => {
     const leftValue = left.getAttribute('data-sort-' + sortKey) || '';
     const rightValue = right.getAttribute('data-sort-' + sortKey) || '';
@@ -964,11 +989,12 @@ document.addEventListener('click', event => {
         return;
     }
 
+    const form = button.closest('[data-form]') || button.closest('.resource-row');
+    if (action === 'setRenewSettings' && !validateRenewSettingsForm(form)) return;
     if (!startLoading(button)) return;
     if (action === 'getContainerLog') {
         openContainerLog(button.getAttribute('data-service-id') || '');
     }
-    const form = button.closest('[data-form]') || button.closest('.resource-row');
     const requestId = post(action, { ...readForm(form), ...readButtonData(button) }, true);
     if (requestId) button.setAttribute('data-request-id', requestId);
 });
