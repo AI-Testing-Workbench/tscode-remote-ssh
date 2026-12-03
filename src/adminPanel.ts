@@ -326,7 +326,22 @@ export class AdminPanel implements vscode.Disposable {
             }
             if (message.command === 'getContainerLog') {
                 const serviceId = requireText(message.serviceId, '服务 ID 不能为空');
-                const log = await adminApi.getContainerLog(serviceId);
+                let log: string;
+                try {
+                    log = await adminApi.getContainerLog(serviceId);
+                } catch (error) {
+                    if (!(error instanceof RestClientError && error.kind === 'http' && error.statusCode === 404)) {
+                        throw error;
+                    }
+                    if (this.isActive(panel, generation)) {
+                        const notice = `云端沙箱 "${serviceId}" 后端容器已被删除，无法获取日志。`;
+                        await panel.webview.postMessage({ command: 'containerLog', serviceId, log: notice });
+                        if (this.isActive(panel, generation)) {
+                            void vscode.window.showInformationMessage(notice);
+                        }
+                    }
+                    return;
+                }
                 if (this.isActive(panel, generation)) {
                     await panel.webview.postMessage({ command: 'containerLog', serviceId, log });
                 }

@@ -665,6 +665,59 @@ describe('AdminPanel', () => {
         consoleError.mockRestore();
     });
 
+    it('shows a missing container log as an informational notice', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const adminApi = createAdminApi();
+        adminApi.getContainerLog = vi.fn(async () => {
+            throw new RestClientError('http', 'container_not_found', '资源不存在', 404);
+        });
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+        const notice = '云端沙箱 "service-1" 后端容器已被删除，无法获取日志。';
+
+        try {
+            await adminPanel.open();
+            await send(panel, { command: 'getContainerLog', serviceId: 'service-1' });
+
+            expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(notice);
+            expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+            expect(consoleError).not.toHaveBeenCalledWith('管理员面板操作失败', expect.any(Error));
+            expect(panel.webview.postMessage).toHaveBeenCalledWith({
+                command: 'containerLog',
+                serviceId: 'service-1',
+                log: notice,
+            });
+        } finally {
+            consoleError.mockRestore();
+        }
+    });
+
+    it('continues to show other container log failures as errors', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const adminApi = createAdminApi();
+        adminApi.getContainerLog = vi.fn(async () => {
+            throw new RestClientError('http', 'log_service_unavailable', '日志服务暂时不可用', 500);
+        });
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+
+        try {
+            await adminPanel.open();
+            await send(panel, { command: 'getContainerLog', serviceId: 'service-1' });
+
+            expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+            expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+                expect.stringContaining('HTTP 状态码 500'),
+                '复制',
+            );
+            expect(consoleError).toHaveBeenCalledWith('管理员面板操作失败', expect.any(Error));
+        } finally {
+            consoleError.mockRestore();
+        }
+    });
+
     it('does not restart a failed container', async () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
