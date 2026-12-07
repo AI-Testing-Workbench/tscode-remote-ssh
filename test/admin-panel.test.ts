@@ -969,6 +969,10 @@ describe('AdminPanel', () => {
         expect(groups).toEqual(['testagent_cloud', 'autotest_cloud']);
         expect(actions).toEqual(['testagent_cloud', 'autotest_cloud']);
         expect(html).toContain('默认镜像');
+        expect(html).toContain(`<strong class="default-image-name" title="${image.full_name}">${image.full_name}</strong>`);
+        expect(html).toContain('<strong class="default-image-name" title="registry.test:5000/autotest/default:v1">registry.test:5000/autotest/default:v1</strong>');
+        expect(html).toContain('<details class="image-upload-card collapsible-card" data-form="uploadImage">');
+        expect(html).not.toContain('<details class="image-upload-card collapsible-card" data-form="uploadImage" open>');
         expect(html).not.toContain('data-default-image-type="testagent_cloud_chrome"');
         expect(html).not.toContain('data-type="testagent_cloud_chrome"');
         expect(html).not.toContain('evaluation_cloud');

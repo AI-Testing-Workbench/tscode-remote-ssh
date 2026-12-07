@@ -541,7 +541,7 @@ function createRenewSettingsDocument(renewTime = '24', renewMax = '3'): {
 
 function createCollapsibleDocument(): { document: FakeDocument; uploadCard: FakeElement; createCard: FakeElement } {
     const document = new FakeDocument();
-    const uploadCard = new FakeElement('details', { 'data-form': 'uploadImage', open: '' });
+    const uploadCard = new FakeElement('details', { 'data-form': 'uploadImage' });
     const createCard = new FakeElement('details', { 'data-form': 'createContainer', open: '' });
     document.appendChild(uploadCard);
     document.appendChild(createCard);
@@ -983,27 +983,38 @@ describe('Admin Webview state', () => {
         expect(second.document.activeElement).toBeUndefined();
     });
 
-    it('restores collapsible card states after the host replaces the page HTML', () => {
+    it('defaults the upload card closed and restores saved collapsible states after page updates', () => {
         const first = createCollapsibleDocument();
         const firstRuntime = runScript(first.document, {});
 
-        first.uploadCard.open = false;
+        expect(first.uploadCard.open).toBe(false);
+        expect(first.createCard.open).toBe(true);
+
+        first.uploadCard.open = true;
         first.document.dispatch('toggle', first.uploadCard);
         first.createCard.open = false;
         first.document.dispatch('toggle', first.createCard);
 
         expect(firstRuntime.getState()).toMatchObject({
             collapsible: {
-                uploadImage: false,
+                uploadImage: true,
                 createContainer: false,
             },
         });
 
         const second = createCollapsibleDocument();
-        runScript(second.document, firstRuntime.getState());
+        const secondRuntime = runScript(second.document, firstRuntime.getState());
 
-        expect(second.uploadCard.open).toBe(false);
+        expect(second.uploadCard.open).toBe(true);
         expect(second.createCard.open).toBe(false);
+
+        second.uploadCard.open = false;
+        second.document.dispatch('toggle', second.uploadCard);
+
+        const third = createCollapsibleDocument();
+        runScript(third.document, secondRuntime.getState());
+
+        expect(third.uploadCard.open).toBe(false);
     });
 
     it('keeps the log modal open and reloads its content after the page HTML is replaced', () => {

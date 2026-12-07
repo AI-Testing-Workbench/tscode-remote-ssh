@@ -228,9 +228,13 @@ function renderDefaultBanner(defaultImage: AdminDefaultImage, images: ImageListI
         : !defaultImage.fullName
             ? '<span class="tag danger-tag">默认镜像未配置</span>'
             : '';
+    const imageNameTitle = defaultImage.fullName
+        ? ` title="${escapeAttribute(defaultImage.fullName)}"`
+        : '';
+    const imageName = defaultImage.fullName ? escapeHtml(defaultImage.fullName) : '请及时设置默认镜像';
     return `<div class="stat-card default-banner overview-card${stateClass}" data-patch-key="default-image:${escapeAttribute(defaultImage.type)}" data-default-image-type="${escapeAttribute(defaultImage.type)}">
         <div class="default-image-copy">
-            <div class="default-image-line"><span class="default-label">${escapeHtml(defaultImageGroupLabel(defaultImage.type))}</span><strong class="default-image-name">${defaultImage.fullName ? escapeHtml(defaultImage.fullName) : '请及时设置默认镜像'}</strong></div>
+            <div class="default-image-line"><span class="default-label">${escapeHtml(defaultImageGroupLabel(defaultImage.type))}</span><strong class="default-image-name"${imageNameTitle}>${imageName}</strong></div>
         </div>
         ${stateTag}
     </div>`;
@@ -250,7 +254,7 @@ function renderImagesTab(
     const emptySearch = images.length ? '<p class="empty-message" data-empty-search hidden>没有匹配的镜像</p>' : '';
     return `<section class="tab-panel" data-tab-panel data-patch-key="tab-images" aria-labelledby="images-tab">
         <div class="section-heading"><h2 id="images-tab">镜像管理 <span class="count-badge tag">${images.length} 个</span></h2></div>
-        <details class="image-upload-card collapsible-card" data-form="uploadImage" open>
+        <details class="image-upload-card collapsible-card" data-form="uploadImage">
             <summary class="collapsible-summary"><strong>上传镜像</strong><span>导入镜像文件并可选推送至注册表 (镜像仓库)</span><span class="collapse-chevron" aria-hidden="true"></span></summary>
             <div class="upload-body">
                 <div class="upload-file-row">
