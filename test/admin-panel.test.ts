@@ -373,6 +373,106 @@ describe('AdminPanel', () => {
         expect(adminApi.getVolumeStatus).toHaveBeenCalledTimes(3);
     });
 
+    it('opens the exact administrator PVC directory and preserves it through retries and refreshes', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.listContainers = vi.fn(async () => ({
+            containers: [{ ...sampleContainer(), status: 'pending', business_deleted: true }],
+        }));
+        adminApi.getVolumeStatus = vi.fn(async () => ({
+            enabled: true,
+            filebrowser_url: 'https://filebrowser.example.test/proxy/',
+            filebrowser_api_key: null,
+            filebrowser_username: 'volume-admin',
+            filebrowser_password: 'volume-password',
+        }));
+        const session = { frameUrl: 'http://127.0.0.1:39123/ticket/ticket-value', dispose: vi.fn() };
+        const bridge = {
+            createSession: vi.fn(async () => session),
+            dispose: vi.fn(),
+        };
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi), fileBrowserBridge: bridge });
+
+        await adminPanel.open();
+        await send(panel, { command: 'openContainerVolume', userId: 'user-1', serviceId: 'service-1' });
+
+        expect(adminApi.getVolumeStatus).toHaveBeenCalledOnce();
+        expect(bridge.createSession).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            baseUrl: 'https://filebrowser.example.test/proxy/',
+            initialPath: '/user-1/service-1',
+        }));
+        expect(panel.webview.html).toContain('src="http://127.0.0.1:39123/ticket/ticket-value"');
+        expect(panel.webview.html).not.toContain('/user-1/service-1');
+
+        await send(panel, { command: 'retryVolume' });
+        await send(panel, { command: 'refresh' });
+        expect(adminApi.getVolumeStatus).toHaveBeenCalledTimes(3);
+        expect(bridge.createSession).toHaveBeenCalledTimes(3);
+        for (let index = 1; index <= 3; index++) {
+            expect(bridge.createSession).toHaveBeenNthCalledWith(index, expect.objectContaining({ initialPath: '/user-1/service-1' }));
+        }
+
+        await send(panel, { command: 'selectTab', tab: 'containers' });
+        await send(panel, { command: 'selectTab', tab: 'volume' });
+        expect(adminApi.getVolumeStatus).toHaveBeenCalledTimes(4);
+        expect(bridge.createSession).toHaveBeenCalledTimes(4);
+        expect(bridge.createSession).toHaveBeenLastCalledWith({
+            baseUrl: 'https://filebrowser.example.test/proxy/',
+            username: 'volume-admin',
+            password: 'volume-password',
+            context: expect.any(String),
+        });
+    });
+
+    it('rejects mismatched or unsafe PVC targets without changing tabs or contacting FileBrowser', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.listContainers = vi.fn(async () => ({
+            containers: [{ ...sampleContainer(), service_id: 'service-1/../escape' }],
+        }));
+        const bridge = {
+            createSession: vi.fn(async () => ({ frameUrl: 'http://127.0.0.1:39123/ticket/ticket-value', dispose: vi.fn() })),
+            dispose: vi.fn(),
+        };
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi), fileBrowserBridge: bridge });
+
+        await adminPanel.open();
+        const initialHtml = panel.webview.html;
+        await send(panel, { command: 'openContainerVolume', userId: 'forged-user', serviceId: 'service-1/../escape' });
+        await send(panel, { command: 'openContainerVolume', userId: 'user-1', serviceId: 'service-1/../escape' });
+
+        expect(panel.webview.html).toBe(initialHtml);
+        expect(adminApi.getVolumeStatus).not.toHaveBeenCalled();
+        expect(bridge.createSession).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledTimes(2);
+    });
+
+    it('opens an API-key-only PVC URL under the reverse-proxy prefix without adding the API key', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.getVolumeStatus = vi.fn(async () => ({
+            enabled: true,
+            filebrowser_url: 'https://filebrowser.example.test/reverse-proxy/',
+            filebrowser_api_key: 'api-key-value',
+            filebrowser_username: null,
+            filebrowser_password: null,
+        }));
+        const bridge = { createSession: vi.fn(), dispose: vi.fn() };
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi), fileBrowserBridge: bridge });
+
+        await adminPanel.open();
+        await send(panel, { command: 'openContainerVolume', userId: 'user-1', serviceId: 'service-1' });
+        await send(panel, { command: 'openVolumeBrowser' });
+
+        expect(vscode.env.openExternal).toHaveBeenCalledWith({
+            value: 'https://filebrowser.example.test/reverse-proxy/files/%E6%A0%B9%E7%9B%AE%E5%BD%95/user-1/service-1',
+        });
+        expect(bridge.createSession).not.toHaveBeenCalled();
+    });
+
     it('renders API key mode without exposing the key and constrains the frame CSP', async () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
@@ -542,6 +642,7 @@ describe('AdminPanel', () => {
 
         await adminPanel.open();
         panel.fireMessage({ command: 'deleteAdminUser', userId: 'victim' });
+        panel.fireMessage({ command: 'openContainerVolume', userId: 'user-1', serviceId: 'service-1' });
         panel.fireMessage({ command: 'selectTab', tab: 'volume' });
         await flushMessages();
 
@@ -1489,7 +1590,7 @@ describe('AdminPanel', () => {
         expect(containerHtml).toContain('data-container-type="future_container_type">未知类型</span>');
     });
 
-    it('renders the artifact action between logs and connect and disables missing links', () => {
+    it('renders the PVC action between artifacts and connect without reusing their disabled state', () => {
         const baseState: AdminPanelState = {
             status: 'ready',
             activeTab: 'containers',
@@ -1515,11 +1616,17 @@ describe('AdminPanel', () => {
         }, 'nonce', 'vscode-resource://test');
         const logIndex = html.indexOf('data-action="getContainerLog"');
         const artifactIndex = html.indexOf('data-action="openContainerArtifacts"');
+        const pvcIndex = html.indexOf('data-action="openContainerVolume"');
         const connectIndex = html.indexOf('data-action="connectContainer"');
+        const pvcButton = getPvcButton(html);
 
         expect(logIndex).toBeGreaterThan(-1);
         expect(artifactIndex).toBeGreaterThan(logIndex);
-        expect(connectIndex).toBeGreaterThan(artifactIndex);
+        expect(pvcIndex).toBeGreaterThan(artifactIndex);
+        expect(connectIndex).toBeGreaterThan(pvcIndex);
+        expect(pvcButton).toContain('data-user-id="user-1"');
+        expect(pvcButton).toContain('data-service-id="service-1"');
+        expect(pvcButton).not.toContain('disabled');
         expect(html).not.toContain(shareUrl);
         const availableArtifactButton = getArtifactButton(html);
         expect(availableArtifactButton).not.toContain('disabled');
@@ -2568,6 +2675,8 @@ describe('AdminPanel', () => {
 
     it('keeps the webview script valid and the page free of direct REST calls or theme controls', () => {
         expect(() => new Script(ADMIN_WEBVIEW_SCRIPT)).not.toThrow();
+        expect(ADMIN_WEBVIEW_SCRIPT).toContain('if (button.dataset.userId) values.userId = button.dataset.userId;');
+        expect(ADMIN_WEBVIEW_SCRIPT).toContain('if (button.dataset.serviceId) values.serviceId = button.dataset.serviceId;');
         expect(ADMIN_WEBVIEW_SCRIPT).not.toContain('fetch(');
         expect(ADMIN_WEBVIEW_SCRIPT).not.toContain('http://');
         expect(ADMIN_WEBVIEW_SCRIPT).not.toContain('主题');
@@ -2719,6 +2828,10 @@ function getConnectButton(html: string): string {
 
 function getArtifactButton(html: string): string {
     return html.match(/<button[^>]*data-action="openContainerArtifacts"[^>]*>[^<]*<\/button>/)?.[0] ?? '';
+}
+
+function getPvcButton(html: string): string {
+    return html.match(/<button[^>]*data-action="openContainerVolume"[^>]*>[^<]*<\/button>/)?.[0] ?? '';
 }
 
 function createWebviewPanel() {

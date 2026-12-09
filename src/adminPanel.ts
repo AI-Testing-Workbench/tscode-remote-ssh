@@ -15,7 +15,14 @@ import {
     VolumeStatusResponse,
 } from './api/models';
 import { AdminRestApi, formatRestClientError, RestClient, RestClientError, REST_ERROR_CODES, UserRestApi } from './api/restClient';
-import { FileBrowserBridge, getFileBrowserFrameSource, validateFileBrowserUrl, type FileBrowserBridgeSession } from './filebrowserBridge';
+import {
+    buildFileBrowserDirectoryRoute,
+    buildFileBrowserDirectoryUrl,
+    FileBrowserBridge,
+    getFileBrowserFrameSource,
+    validateFileBrowserUrl,
+    type FileBrowserBridgeSession,
+} from './filebrowserBridge';
 import { ContainerConfig } from './containerConfig';
 import { getContainerHostName, getContainerNameForHost, getUniqueHostName } from './containerSync';
 import {
@@ -107,6 +114,7 @@ export class AdminPanel implements vscode.Disposable {
     private readonly activeRequestIds = new Set<string>();
     private readonly initializationControllers = new Set<AbortController>();
     private volumeSession: FileBrowserBridgeSession | undefined;
+    private volumeTargetPath: string | undefined;
     private volumeRequestGeneration = 0;
     private disposed = false;
     private state: AdminPanelState = createInitialState();
@@ -152,6 +160,7 @@ export class AdminPanel implements vscode.Disposable {
         const generation = ++this.generation;
         this.panel = panel;
         this.state = createInitialState();
+        this.volumeTargetPath = undefined;
         this.logOpen = false;
         this.operationInFlight = false;
         this.operationGeneration = undefined;
@@ -197,6 +206,7 @@ export class AdminPanel implements vscode.Disposable {
         this.abortInitializations();
         this.messageQueue = Promise.resolve();
         this.selectedImageFile = undefined;
+        this.volumeTargetPath = undefined;
         this.disposeVolumeSession();
         this.fileBrowserBridge.dispose();
         this.disposePanelResources();
@@ -349,6 +359,16 @@ export class AdminPanel implements vscode.Disposable {
             }
             if (message.command === 'openContainerArtifacts') {
                 await this.openContainerArtifacts(panel, generation, requireText(message.serviceId, '服务 ID 不能为空'));
+                return;
+            }
+            if (message.command === 'openContainerVolume') {
+                await this.openContainerVolume(
+                    panel,
+                    generation,
+                    adminApi,
+                    message.userId,
+                    message.serviceId,
+                );
                 return;
             }
             const changed = await this.executeAction(adminApi, message, panel, generation);
@@ -939,7 +959,7 @@ export class AdminPanel implements vscode.Disposable {
         }
     }
 
-    private async selectTab(panel: vscode.WebviewPanel, generation: number, value: unknown): Promise<void> {
+    private async selectTab(panel: vscode.WebviewPanel, generation: number, value: unknown, checkedAdminApi?: AdminRestApi): Promise<void> {
         if (!isAdminTab(value)) {
             return;
         }
@@ -949,6 +969,7 @@ export class AdminPanel implements vscode.Disposable {
         }
         if (previousTab === 'volume' && value !== 'volume') {
             this.volumeRequestGeneration++;
+            this.volumeTargetPath = undefined;
             this.disposeVolumeSession();
             this.state.volume = { status: 'idle' };
         }
@@ -965,8 +986,40 @@ export class AdminPanel implements vscode.Disposable {
             this.startRefreshTimer(panel, generation);
         }
         if (value === 'volume' && previousTab !== 'volume') {
-            await this.loadVolumeStatus(panel, generation);
+            await this.loadVolumeStatus(panel, generation, checkedAdminApi);
         }
+    }
+
+    private async openContainerVolume(
+        panel: vscode.WebviewPanel,
+        generation: number,
+        adminApi: AdminRestApi,
+        userIdValue: unknown,
+        serviceIdValue: unknown,
+    ): Promise<void> {
+        const userId = requireText(userIdValue, '用户 ID 不能为空');
+        const serviceId = requireText(serviceIdValue, '服务 ID 不能为空');
+        if (this.state.status !== 'ready' || !this.state.containers.some(container =>
+            container.user_id === userId && container.service_id === serviceId)) {
+            throw new AdminPanelInputValidationError('未找到对应的管理员容器记录，无法打开 PVC 目录');
+        }
+
+        const targetPath = `/${userId}/${serviceId}`;
+        try {
+            buildFileBrowserDirectoryRoute(targetPath);
+        } catch {
+            throw new AdminPanelInputValidationError('管理员容器标识无效，无法打开 PVC 目录');
+        }
+
+        this.volumeTargetPath = targetPath;
+        if (this.state.activeTab === 'volume') {
+            this.volumeRequestGeneration++;
+            this.disposeVolumeSession();
+            this.state.volume = { status: 'idle' };
+            await this.loadVolumeStatus(panel, generation, adminApi);
+            return;
+        }
+        await this.selectTab(panel, generation, 'volume', adminApi);
     }
 
     private async loadVolumeStatus(panel: vscode.WebviewPanel, generation: number, checkedAdminApi?: AdminRestApi): Promise<void> {
@@ -988,6 +1041,7 @@ export class AdminPanel implements vscode.Disposable {
                 response,
                 this.fileBrowserBridge,
                 `${generation}:${requestGeneration}`,
+                this.volumeTargetPath,
             );
             if (!this.isVolumeRequestActive(panel, generation, requestGeneration)) {
                 prepared.session?.dispose();
@@ -1031,7 +1085,9 @@ export class AdminPanel implements vscode.Disposable {
             return;
         }
         try {
-            const url = validateFileBrowserUrl(volume.externalUrl);
+            const url = this.volumeTargetPath
+                ? buildFileBrowserDirectoryUrl(volume.externalUrl, this.volumeTargetPath)
+                : validateFileBrowserUrl(volume.externalUrl);
             const opened = await vscode.env.openExternal(vscode.Uri.parse(url));
             if (!opened && this.isActive(panel, generation)) {
                 void vscode.window.showErrorMessage('无法打开 FileBrowser Quantum 浏览器页面。');
@@ -1333,6 +1389,7 @@ export class AdminPanel implements vscode.Disposable {
             return;
         }
         this.panel = undefined;
+        this.volumeTargetPath = undefined;
         this.selectedImageFile = undefined;
         this.logOpen = false;
         this.selectOpen = false;
@@ -1381,6 +1438,7 @@ const ADMIN_ACTIONS = new Set([
     'deleteOrphanContainers',
     'getContainerLog',
     'openContainerArtifacts',
+    'openContainerVolume',
     'containerAction',
     'connectContainer',
     'addWhitelistUser',
@@ -1467,6 +1525,7 @@ async function prepareVolumeState(
     response: VolumeStatusResponse,
     bridge: FileBrowserBridgeFactory,
     context: string,
+    initialPath?: string,
 ): Promise<PreparedVolumeState> {
     const normalized = normalizeVolumeStatusForPanel(response);
     if (!normalized.enabled) {
@@ -1494,6 +1553,7 @@ async function prepareVolumeState(
             username,
             password: password as string,
             context,
+            ...(initialPath === undefined ? {} : { initialPath }),
         });
         try {
             getFileBrowserFrameSource(session.frameUrl);

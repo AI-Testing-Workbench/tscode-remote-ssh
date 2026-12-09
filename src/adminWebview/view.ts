@@ -640,7 +640,7 @@ function renderContainerRow(container: AdminContainerResponse, processing: boole
     return `<article class="${rowClasses}" data-patch-key="service:${escapeAttribute(container.service_id)}" data-search-text="${escapeAttribute(searchText)}" data-filter-status="${escapeAttribute(status)}" data-filter-type="${escapeAttribute(container.type ?? '')}" data-sort-service_id="${escapeAttribute(container.service_id)}" data-sort-status="${escapeAttribute(status)}" data-sort-user_id="${escapeAttribute(container.user_id)}" data-sort-created_at="${escapeAttribute(container.created_at)}">
         <div class="container-card-heading">
             <div class="container-identity"><div class="resource-main"><div class="container-title"><strong>${escapeHtml(container.service_id)}</strong><span class="status-chip tag ${statusStyle}${transitioning ? ' status-transitioning' : ''}">${escapeHtml(containerStatusLabel(container.status, deleted, container.git_fin_status))}</span>${typeBadge}</div><span>镜像: ${escapeHtml(container.image)}</span><span class="physical-container-id">容器 ID: ${escapeHtml(container.container_id)}</span></div></div>
-            <div class="container-heading-actions"><button class="small-button log-button" type="button" data-action="getContainerLog" data-service-id="${escapeAttribute(container.service_id)}">日志</button><button class="small-button artifact-button" type="button" data-action="openContainerArtifacts" data-service-id="${escapeAttribute(container.service_id)}"${artifactDisabled ? ' disabled' : ''}>产物</button><button class="small-button connect-button" type="button" data-action="connectContainer" data-service-id="${escapeAttribute(container.service_id)}"${connectDisabled ? ' disabled' : ''}>连接</button></div>
+            <div class="container-heading-actions"><button class="small-button log-button" type="button" data-action="getContainerLog" data-service-id="${escapeAttribute(container.service_id)}">日志</button><button class="small-button artifact-button" type="button" data-action="openContainerArtifacts" data-service-id="${escapeAttribute(container.service_id)}"${artifactDisabled ? ' disabled' : ''}>产物</button><button class="small-button pvc-button" type="button" data-action="openContainerVolume" data-user-id="${escapeAttribute(container.user_id)}" data-service-id="${escapeAttribute(container.service_id)}">PVC</button><button class="small-button connect-button" type="button" data-action="connectContainer" data-service-id="${escapeAttribute(container.service_id)}"${connectDisabled ? ' disabled' : ''}>连接</button></div>
         </div>
         <div class="container-details">
             <div class="container-info-row">
@@ -1127,6 +1127,8 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
     .admin-shell { padding: 20px 14px 38px; }
     .page-header h1 { font-size: 23px; }
     .service-stats, .people-stats { grid-template-columns: 1fr; }
+    .container-card-heading { flex-wrap: wrap; }
+    .container-heading-actions { flex: 1 1 100%; flex-wrap: wrap; }
     .collapsible-summary { align-items: flex-start; flex-wrap: wrap; padding: 13px 15px; }
     .collapsible-summary > span:not(.collapse-chevron) { flex: 1 1 100%; order: 3; }
     .collapse-chevron { margin-top: 4px; }

@@ -45,6 +45,7 @@ interface PendingTicket {
     baseUrl: URL;
     jwt: string;
     context: string;
+    redirectPath: string;
     expiresAt: number;
     onConsumed: (sessionHash: string) => void;
 }
@@ -72,6 +73,25 @@ export function validateFileBrowserUrl(value: string): string {
 
 export function getFileBrowserFrameSource(value: string): string {
     return parseFileBrowserUrl(value).origin;
+}
+
+export function buildFileBrowserDirectoryRoute(path: string): string {
+    const segments = typeof path === 'string' && path.startsWith('/') ? path.slice(1).split('/') : [];
+    if (segments.length !== 2 || segments.some(segment => !segment || segment === '.' || segment === '..'
+        || segment.includes('/') || segment.includes('\\') || segment.includes('%')
+        || segment.includes('?') || segment.includes('#') || hasControlCharacters(segment))) {
+        throw new FileBrowserBridgeError('FileBrowser Quantum 目录路径无效', 'filebrowser_path_invalid');
+    }
+    try {
+        return `/files/${encodeURIComponent('根目录')}/${segments.map(segment => encodeURIComponent(segment)).join('/')}`;
+    } catch {
+        throw new FileBrowserBridgeError('FileBrowser Quantum 目录路径无效', 'filebrowser_path_invalid');
+    }
+}
+
+export function buildFileBrowserDirectoryUrl(baseUrl: string, path: string): string {
+    const parsedBaseUrl = parseFileBrowserUrl(baseUrl);
+    return buildUpstreamUrl(parsedBaseUrl, buildFileBrowserDirectoryRoute(path), '').toString();
 }
 
 export async function probeFileBrowserPage(value: string, jwt?: string, options: FileBrowserProbeOptions = {}): Promise<void> {
@@ -117,6 +137,7 @@ export class FileBrowserBridge {
         username: string;
         password: string;
         context: string;
+        initialPath?: string;
     }): Promise<FileBrowserBridgeSession> {
         if (this.disposed) {
             throw new FileBrowserBridgeError('FileBrowser Quantum 登录桥接已关闭', 'filebrowser_bridge_closed');
@@ -130,6 +151,7 @@ export class FileBrowserBridge {
         if (!context) {
             throw new FileBrowserBridgeError('FileBrowser Quantum 登录上下文无效', 'filebrowser_context_invalid');
         }
+        const redirectPath = options.initialPath === undefined ? '/' : buildFileBrowserDirectoryRoute(options.initialPath);
 
         const jwt = await this.login(baseUrl, username, options.password);
         await probeFileBrowserPage(baseUrl.toString(), jwt, {
@@ -145,6 +167,7 @@ export class FileBrowserBridge {
             baseUrl,
             jwt,
             context,
+            redirectPath,
             expiresAt: Math.min(expiresAt, Date.now() + this.ticketTtlMs),
             onConsumed: hash => {
                 sessionHash = hash;
@@ -350,7 +373,7 @@ export class FileBrowserBridge {
         pending.onConsumed(sessionHash);
         this.scheduleCleanup();
         response.writeHead(303, {
-            Location: '/',
+            Location: pending.redirectPath,
             'Set-Cookie': `${SESSION_COOKIE}=${sessionToken}; HttpOnly; SameSite=None; Secure; Path=/; Max-Age=${Math.ceil(this.sessionTtlMs / 1000)}`,
             'Cache-Control': 'no-store',
             'Referrer-Policy': 'no-referrer',

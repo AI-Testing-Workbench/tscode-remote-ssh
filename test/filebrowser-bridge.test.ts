@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
     FileBrowserBridge,
     FileBrowserBridgeError,
+    buildFileBrowserDirectoryRoute,
+    buildFileBrowserDirectoryUrl,
     getFileBrowserFrameSource,
     probeFileBrowserPage,
     validateFileBrowserUrl,
@@ -15,7 +17,7 @@ interface TestResponse {
 }
 
 describe('FileBrowser bridge', () => {
-    it('logs in once, consumes a one-time ticket, and proxies subpaths and bodies with JWT auth', async () => {
+    it('consumes one-time tickets and proxies targeted paths and bodies with JWT auth', async () => {
         const upstreamRequests: Array<{ method: string; url: string; authorization?: string; password?: string | string[]; body: string }> = [];
         let upstreamPort = 0;
         const upstream = http.createServer((request, response) => {
@@ -38,6 +40,11 @@ describe('FileBrowser bridge', () => {
                 if (request.url === '/fb/' && request.headers.authorization === 'Bearer jwt-secret') {
                     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
                     response.end(`<html><script src="http://127.0.0.1:${upstreamPort}/fb/static/app.js"></script><link href="/fb/static/app.css"></html>`);
+                    return;
+                }
+                if (request.url === '/fb/files/%E6%A0%B9%E7%9B%AE%E5%BD%95/user-1/service-1' && request.headers.authorization === 'Bearer jwt-secret') {
+                    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                    response.end('<html>target directory</html>');
                     return;
                 }
                 if (request.url === '/fb/static/app.js') {
@@ -113,6 +120,28 @@ describe('FileBrowser bridge', () => {
             expect(missingSession.headers['content-type']).toContain('text/html');
             expect(missingSession.body.toString('utf8')).toContain('登录会话已失效');
 
+            const targetSession = await bridge.createSession({
+                baseUrl: `http://127.0.0.1:${upstreamPort}/fb/`,
+                username: 'admin user',
+                password: 'p@ ss#',
+                context: 'admin-generation-2',
+                initialPath: '/user-1/service-1',
+            });
+            const targetTicketResponse = await request(targetSession.frameUrl);
+            const targetRoute = '/files/%E6%A0%B9%E7%9B%AE%E5%BD%95/user-1/service-1';
+            expect(targetTicketResponse.statusCode).toBe(303);
+            expect(targetTicketResponse.headers.location).toBe(targetRoute);
+            expect(targetTicketResponse.headers.location).not.toContain('jwt-secret');
+            expect(targetTicketResponse.headers.location).not.toContain('p@ ss#');
+            const targetCookie = targetTicketResponse.headers['set-cookie']?.[0]?.split(';', 1)[0];
+            const targetPage = await request(new URL(targetRoute, targetSession.frameUrl).toString(), {
+                headers: { Cookie: targetCookie },
+            });
+            expect(targetPage.statusCode).toBe(200);
+            expect(targetPage.body.toString('utf8')).toContain('target directory');
+            expect(upstreamRequests.some(entry => entry.url === `/fb${targetRoute}`)).toBe(true);
+            targetSession.dispose();
+
             const login = upstreamRequests.find(entry => entry.url.startsWith('/fb/api/auth/login?'));
             expect(login).toMatchObject({
                 method: 'POST',
@@ -124,6 +153,39 @@ describe('FileBrowser bridge', () => {
 
             session.dispose();
             bridge.dispose();
+        } finally {
+            bridge.dispose();
+            await close(upstream);
+        }
+    });
+
+    it('builds Quantum directory links under a proxy prefix and rejects unsafe target paths', async () => {
+        const route = '/files/%E6%A0%B9%E7%9B%AE%E5%BD%95/user-1/service-1';
+        expect(buildFileBrowserDirectoryRoute('/user-1/service-1')).toBe(route);
+        expect(buildFileBrowserDirectoryUrl('https://files.example.test/proxy/', '/user-1/service-1'))
+            .toBe(`https://files.example.test/proxy${route}`);
+
+        for (const path of ['/user/../service', '/user/service/child', '/user\\service', '/user/%2e%2e']) {
+            expect(() => buildFileBrowserDirectoryRoute(path)).toThrowError(FileBrowserBridgeError);
+        }
+
+        let upstreamRequests = 0;
+        const upstream = http.createServer((_request, response) => {
+            upstreamRequests++;
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            response.end(JSON.stringify({ token: 'jwt-secret' }));
+        });
+        const port = await listen(upstream);
+        const bridge = new FileBrowserBridge({ requestTimeoutMs: 2_000 });
+        try {
+            await expect(bridge.createSession({
+                baseUrl: `http://127.0.0.1:${port}/proxy`,
+                username: 'admin',
+                password: 'password',
+                context: 'unsafe-target',
+                initialPath: '/user/../service',
+            })).rejects.toMatchObject({ code: 'filebrowser_path_invalid' });
+            expect(upstreamRequests).toBe(0);
         } finally {
             bridge.dispose();
             await close(upstream);
