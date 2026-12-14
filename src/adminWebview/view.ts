@@ -14,7 +14,8 @@ import {
     defaultImageGroupLabel,
     defaultImageTypeForContainer,
 } from './containerTypes';
-import type { AdminDefaultImage, AdminPanelState, AdminRenewSettingsState, AdminTab, AdminVolumeState } from './types';
+import type { AdminDataPivotState, AdminDefaultImage, AdminPanelState, AdminRenewSettingsState, AdminTab, AdminVolumeState } from './types';
+import type { DataPivotAggregate, DataPivotSelection } from '../dataPivot';
 
 interface SelectOption {
     value: string;
@@ -94,6 +95,7 @@ function renderReadyPage(state: AdminPanelState): string {
             ${renderTabButton('volume', '卷管理', state.activeTab)}
             ${renderTabButton('whitelist', '白名单用户管理', state.activeTab)}
             ${renderTabButton('adminUsers', '管理员用户管理', state.activeTab)}
+            ${renderTabButton('dataPivot', '数据透视', state.activeTab)}
         </nav>
         ${renderTabContent(state)}
         ${renderLogModal()}
@@ -117,7 +119,134 @@ function renderTabContent(state: AdminPanelState): string {
             return renderUsersTab('whitelist', '白名单用户', state.whitelistUsers, state.search);
         case 'adminUsers':
             return renderUsersTab('admin', '管理员用户', state.adminUsers, state.search);
+        case 'dataPivot':
+            return renderDataPivotTab(state.dataPivot);
     }
+}
+
+function renderDataPivotTab(dataPivot: AdminDataPivotState | undefined): string {
+    const current = dataPivot;
+    const selection = current?.selection;
+    const aggregate = current?.aggregate;
+    const message = current?.status === 'error' ? current.error ?? '历史数据暂时无法加载。'
+        : current?.status === 'ready' ? `已统计 ${aggregate?.includedRecordCount ?? 0} 条历史记录。`
+            : current?.status === 'idle' ? '切换到数据透视后将读取历史数据。' : '正在读取历史数据...';
+    const intervalOptions = current?.intervalOptions ?? [];
+    const intervals = intervalOptions.map(option => `<option value="${escapeAttribute(option.value)}"${option.value === selection?.interval ? ' selected' : ''}${option.disabled ? ' disabled' : ''}>${escapeHtml(option.label)}${option.disabled && option.reason ? `（${escapeHtml(option.reason)}）` : ''}</option>`).join('');
+    return `<section class="tab-panel data-pivot-panel" data-tab-panel="dataPivot" data-pivot-status="${current?.status ?? 'idle'}" aria-label="数据透视">
+        <p class="data-pivot-status" role="status">${escapeHtml(message)}${current?.status === 'error' && current.errorKind === 'request' ? ' <button class="small-button" type="button" data-action="retryDataPivot">重试</button>' : ''}</p>
+        <div class="data-pivot-controls" aria-label="数据透视筛选条件">
+            <label>起始时间<input type="datetime-local" data-pivot-selection="rangeStart" value="${escapeAttribute(selection?.rangeStart ?? '')}"></label>
+            <label>结束时间<input type="datetime-local" data-pivot-selection="rangeEnd" value="${escapeAttribute(selection?.rangeEnd ?? '')}"></label>
+            <label>时间间隔<select data-pivot-selection="interval">${intervals}</select></label>
+        </div>
+        ${current?.status === 'ready' && aggregate ? renderDataPivotCharts(aggregate, selection) : ''}
+    </section>`;
+}
+
+function renderDataPivotCharts(aggregate: DataPivotAggregate, selection?: DataPivotSelection): string {
+    const checked = (key: string): boolean => selection?.selectedSeries === null || selection?.selectedSeries === undefined
+        ? true : selection.selectedSeries.includes(key);
+    const series = aggregate.seriesOptions.map((option, index) => `<label class="data-pivot-series"><input type="checkbox" data-pivot-series="${escapeAttribute(option.key)}"${checked(option.key) ? ' checked' : ''}><svg class="series-swatch" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="${DATA_PIVOT_COLORS[index % DATA_PIVOT_COLORS.length]}" /></svg>${escapeHtml(option.label)}</label>`).join('');
+    return `<div class="data-pivot-pies">
+        ${renderPieChart('按容器类型', aggregate.typeSlices)}
+        ${renderPieChart('按是否使用码云', aggregate.giteeSlices)}
+    </div>
+    <section class="data-pivot-line-card" aria-label="创建趋势折线图">
+        <div class="data-pivot-series-list" aria-label="折线系列">${series || '<span class="data-pivot-empty">暂无数据</span>'}</div>
+        ${renderLineChart(aggregate)}
+    </section>`;
+}
+
+const DATA_PIVOT_COLORS = ['var(--vscode-charts-blue, #3794ff)', 'var(--vscode-charts-green, #89d185)', 'var(--vscode-charts-yellow, #cca700)', 'var(--vscode-charts-orange, #d18616)', 'var(--vscode-charts-purple, #b180d7)', 'var(--vscode-charts-red, #f14c4c)', 'var(--vscode-charts-cyan, #4ec9b0)', 'var(--vscode-charts-foreground, #cccccc)'];
+
+function renderPieChart(title: string, slices: DataPivotAggregate['typeSlices']): string {
+    const total = slices.reduce((sum, slice) => sum + slice.count, 0);
+    let angle = -Math.PI / 2;
+    const paths = slices.map((slice, index) => {
+        if (slice.count <= 0) {
+            return '';
+        }
+        const share = slice.count / total;
+        const next = angle + share * Math.PI * 2;
+        const large = share > 0.5 ? 1 : 0;
+        const path = share >= 1 ? '<circle class="pie-full" cx="60" cy="60" r="48" />'
+            : `<path class="pie-slice" d="M 60 60 L ${60 + 48 * Math.cos(angle)} ${60 + 48 * Math.sin(angle)} A 48 48 0 ${large} 1 ${60 + 48 * Math.cos(next)} ${60 + 48 * Math.sin(next)} Z" stroke="var(--surface-raised)" stroke-width="1" />`;
+        const description = `${slice.label}：${slice.count}（${(share * 100).toFixed(1)}%）`;
+        const output = `<g class="pie-segment" fill="${DATA_PIVOT_COLORS[index % DATA_PIVOT_COLORS.length]}" tabindex="0" role="img" aria-label="${escapeAttribute(description)}">${path}<title>${escapeHtml(description)}</title></g>`;
+        angle = next;
+        return output;
+    }).join('');
+    const legend = slices.map((slice, index) => `<li><svg class="pie-legend-swatch" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="${DATA_PIVOT_COLORS[index % DATA_PIVOT_COLORS.length]}" /></svg><span>${escapeHtml(slice.label)}</span><strong>${slice.count} (${total ? (slice.count / total * 100).toFixed(1) : '0.0'}%)</strong></li>`).join('');
+    return `<section class="data-pivot-chart-card"><h3>${escapeHtml(title)}</h3><div class="data-pivot-pie-content"><svg class="data-pivot-pie" viewBox="0 0 120 120" role="img" aria-label="${escapeAttribute(title)}饼图：${total ? '有数据' : '暂无数据'}">${paths || '<circle class="pie-empty" cx="60" cy="60" r="48" />'}</svg><ul class="data-pivot-legend">${legend || '<li class="data-pivot-empty">暂无数据</li>'}</ul></div></section>`;
+}
+
+function renderLineChart(aggregate: DataPivotAggregate): string {
+    const width = 900;
+    const height = 360;
+    const left = 100;
+    const right = 54;
+    const top = 18;
+    const bottom = 108;
+    const plotWidth = width - left - right;
+    const plotHeight = height - top - bottom;
+    const timestamps = aggregate.buckets.map(bucket => bucket.timestamp);
+    const minTime = timestamps[0] ?? 0;
+    const maxTime = timestamps[timestamps.length - 1] ?? minTime;
+    const x = (timestamp: number, index: number): number => maxTime === minTime
+        ? left + (timestamps.length > 1 ? index * plotWidth / (timestamps.length - 1) : plotWidth / 2)
+        : left + (timestamp - minTime) / (maxTime - minTime) * plotWidth;
+    const maxValue = (axis: 'records' | 'users'): number => aggregate.series
+        .filter(item => item.axis === axis)
+        .reduce((maximum, item) => item.values.reduce((current, value) => Math.max(current, value), maximum), 1);
+    const recordMax = maxValue('records');
+    const userMax = maxValue('users');
+    const grid = Array.from({ length: 5 }, (_value, index) => {
+        const y = top + index * plotHeight / 4;
+        return `<g class="chart-grid"><line x1="${left}" y1="${y}" x2="${width - right}" y2="${y}" /><text x="${left - 9}" y="${y + 4}" text-anchor="end">${Math.round(recordMax * (4 - index) / 4)}</text><text x="${width - right + 9}" y="${y + 4}">${Math.round(userMax * (4 - index) / 4)}</text></g>`;
+    }).join('');
+    const lines = aggregate.series.map((item, seriesIndex) => {
+        const max = item.axis === 'users' ? userMax : recordMax;
+        const points = item.values.map((value, index) => `${x(timestamps[index], index)},${top + plotHeight - value / max * plotHeight}`).join(' ');
+        const colorIndex = aggregate.seriesOptions.findIndex(option => option.key === item.key);
+        const markers = item.values.map((value, index) => {
+            const markerX = x(timestamps[index], index).toFixed(2);
+            const markerY = (top + plotHeight - value / max * plotHeight).toFixed(2);
+            return `M${markerX} ${markerY}m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0`;
+        }).join('');
+        return `<g class="chart-series" data-series-key="${escapeAttribute(item.key)}" stroke="${DATA_PIVOT_COLORS[(colorIndex < 0 ? seriesIndex : colorIndex) % DATA_PIVOT_COLORS.length]}"><polyline class="chart-line" points="${points}" /><path class="chart-point" d="${markers}" /></g>`;
+    }).join('');
+    const labelAngle = aggregate.buckets.length <= 9 ? -45 : aggregate.buckets.length <= 30 ? -80 : -88;
+    const labels = aggregate.buckets.map((bucket, index) => {
+        const position = x(bucket.timestamp, index);
+        const year = new Date(bucket.bucketStart + 8 * 60 * 60 * 1000).getUTCFullYear();
+        const text = aggregate.resolvedInterval === 'month' ? bucket.label : `${year}-${bucket.label}`;
+        const y = height - bottom + 10;
+        const label = `<text class="chart-x-label" x="${position}" y="${y}" text-anchor="end" transform="rotate(${labelAngle} ${position} ${y})">${escapeHtml(text)}</text>`;
+        return `<g class="chart-x-tick"><line x1="${position}" y1="${height - bottom}" x2="${position}" y2="${height - bottom + 5}" />${label}</g>`;
+    }).join('');
+    const formatTime = (timestamp: number): string => new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+    const hoverAreas = aggregate.series.map(series => {
+        const max = series.axis === 'users' ? userMax : recordMax;
+        const point = (index: number): { x: number; y: number } => ({
+            x: x(timestamps[index], index),
+            y: top + plotHeight - series.values[index] / max * plotHeight,
+        });
+        return aggregate.buckets.map((bucket, index) => {
+            const current = point(index);
+            const previous = index > 0 ? point(index - 1) : current;
+            const next = index < aggregate.buckets.length - 1 ? point(index + 1) : current;
+            const start = { x: (previous.x + current.x) / 2, y: (previous.y + current.y) / 2 };
+            const end = { x: (next.x + current.x) / 2, y: (next.y + current.y) / 2 };
+            const path = `M ${start.x} ${start.y} L ${current.x} ${current.y} L ${end.x === start.x && end.y === start.y ? end.x + 0.001 : end.x} ${end.y}`;
+            const title = `${formatTime(bucket.start)} 至 ${formatTime(bucket.end)}\n${series.label}：${series.values[index]}${series.axis === 'users' ? ' 人' : ' 条'}`;
+            return `<path class="chart-interaction" data-pivot-chart-overlay data-pivot-hit-series="${escapeAttribute(series.key)}" data-pivot-hit-index="${index}" d="${path}"><title>${escapeHtml(title)}</title></path>`;
+        }).join('');
+    }).join('');
+    const chartData = JSON.stringify({ width, height, left, top, plotWidth, plotHeight, recordMax, userMax, buckets: aggregate.buckets, series: aggregate.series, seriesOptions: aggregate.seriesOptions, resolvedInterval: aggregate.resolvedInterval });
+    return `<div class="data-pivot-chart-frame" data-pivot-chart-frame>
+        <svg class="data-pivot-line-chart" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="按时间的创建数量和去重用户数折线图" data-pivot-chart="${escapeAttribute(chartData)}"><text class="chart-axis-title" x="${left}" y="12">记录数</text><text class="chart-axis-title" x="${width - right}" y="12" text-anchor="end">用户数</text>${grid}<line class="chart-axis" x1="${left}" y1="${top}" x2="${left}" y2="${height - bottom}" /><line class="chart-axis" x1="${width - right}" y1="${top}" x2="${width - right}" y2="${height - bottom}" />${lines}${labels}${hoverAreas}<circle class="chart-hover-point" data-chart-hover-point r="5" visibility="hidden" pointer-events="none" /></svg>
+    </div>`;
 }
 
 function renderVolumeTab(volume: AdminVolumeState | undefined): string {
@@ -1189,6 +1318,52 @@ body.vscode-high-contrast { color-scheme: dark; }
 .container-type-badge[data-container-type="autotest_cloud"], .default-type-tag[data-container-type="autotest_cloud"] { color: var(--vscode-charts-yellow, #e5c07b); }
 .form-row.type-image-row .select-wrap { width: 100%; }
 .volume-panel { min-width: 0; }
+.data-pivot-status { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--muted); }
+.data-pivot-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.data-pivot-controls select { width: 100%; }
+.data-pivot-pies { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.data-pivot-chart-card, .data-pivot-line-card { min-width: 0; padding: 14px; border: 1px solid var(--outline); border-radius: 10px; background: var(--surface-raised); }
+.data-pivot-chart-card h3 { margin-bottom: 12px; }
+.data-pivot-pie-content { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(0, 1.3fr); align-items: center; gap: 12px; }
+.data-pivot-pie { display: block; width: min(100%, 210px); margin: auto; overflow: visible; }
+.pie-segment { transform-box: fill-box; transform-origin: center; transition: transform 160ms ease, opacity 160ms ease; cursor: pointer; }
+.data-pivot-pie:hover .pie-segment { opacity: .55; }
+.data-pivot-pie:hover .pie-segment:hover, .pie-segment:focus { opacity: 1; transform: scale(1.08); }
+.pie-segment:focus { outline: none; }
+.pie-segment:focus .pie-slice, .pie-segment:focus .pie-full { stroke: var(--vscode-focusBorder, #007fd4); stroke-width: 2; }
+.pie-slice, .pie-full { stroke: var(--surface-raised); stroke-width: 1; }
+.pie-empty { fill: var(--surface-soft); stroke: var(--outline); stroke-width: 1; }
+.data-pivot-legend { display: grid; gap: 5px; max-height: 220px; overflow: auto; padding: 0; margin: 0; list-style: none; }
+.data-pivot-legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; align-items: center; gap: 7px; min-width: 0; }
+.data-pivot-legend li > span { overflow-wrap: anywhere; }
+.data-pivot-legend li.data-pivot-empty { display: block; white-space: nowrap; }
+.data-pivot-legend strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pie-legend-swatch, .series-swatch { width: 12px; height: 12px; }
+.data-pivot-empty { color: var(--muted); }
+.data-pivot-line-card { margin-top: 12px; }
+.data-pivot-series-list { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
+.data-pivot-series { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; min-height: 30px; padding: 4px 8px; border: 1px solid var(--outline); border-radius: 7px; color: var(--text); cursor: pointer; }
+.data-pivot-series:focus-within { outline: 2px solid var(--primary); outline-offset: 1px; }
+.data-pivot-chart-frame { width: 100%; overflow: hidden; }
+.data-pivot-line-chart { display: block; width: 100%; height: 360px; }
+.chart-grid line { stroke: var(--outline); stroke-dasharray: 3 4; }
+.chart-grid text, .chart-axis-title, .chart-x-label { fill: var(--muted); font-family: var(--vscode-font-family, sans-serif); font-size: 10px; }
+.chart-axis { stroke: var(--muted); }
+.chart-x-tick line { stroke: var(--muted); }
+.chart-series { fill: none; transition: opacity 160ms ease; }
+.chart-line { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; transition: stroke-width 160ms ease; }
+.chart-point { fill: var(--surface-raised); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.data-pivot-line-chart.has-active-series .chart-series:not(.is-active) { opacity: .2; }
+.chart-series.is-active .chart-line { stroke-width: 4; }
+.chart-interaction { fill: none; stroke: transparent; stroke-width: 14; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: stroke; }
+.chart-hover-point { fill: var(--surface-raised); stroke-width: 3; vector-effect: non-scaling-stroke; }
+@media (prefers-reduced-motion: reduce) {
+    .pie-segment, .chart-series, .chart-line { transition: none; }
+}
+@media (max-width: 700px) {
+    .data-pivot-controls, .data-pivot-pies { grid-template-columns: 1fr; }
+    .data-pivot-pie-content { grid-template-columns: minmax(100px, .65fr) minmax(0, 1.35fr); }
+}
 .volume-status-card { display: grid; place-items: center; min-height: 300px; padding: 42px 24px; border: 1px solid var(--outline); border-radius: 14px; background: var(--surface-raised); text-align: center; }
 .volume-status-card h3 { margin-bottom: 8px; font-size: 18px; }
 .volume-status-card p { max-width: 560px; margin-bottom: 18px; color: var(--muted); white-space: pre-line; }

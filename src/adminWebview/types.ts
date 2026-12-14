@@ -4,8 +4,13 @@ import type {
     ContainerLimitResponse,
     ImageListItem,
 } from '../api/models';
+import type {
+    DataPivotAggregate,
+    DataPivotIntervalOption,
+    DataPivotSelection,
+} from '../dataPivot';
 
-export type AdminTab = 'images' | 'containers' | 'volume' | 'whitelist' | 'adminUsers';
+export type AdminTab = 'images' | 'containers' | 'volume' | 'whitelist' | 'adminUsers' | 'dataPivot';
 
 export type AdminPageStatus = 'loading' | 'ready' | 'error' | 'forbidden';
 
@@ -17,6 +22,15 @@ export interface AdminVolumeState {
     frameMode?: 'direct' | 'bridge';
     externalUrl?: string;
     error?: string;
+}
+
+export interface AdminDataPivotState {
+    status: 'idle' | 'loading' | 'ready' | 'error';
+    selection: DataPivotSelection;
+    intervalOptions: DataPivotIntervalOption[];
+    aggregate?: DataPivotAggregate;
+    error?: string;
+    errorKind?: 'request' | 'selection';
 }
 
 export interface AdminDefaultImage {
@@ -48,4 +62,5 @@ export interface AdminPanelState {
     whitelistUsers: string[];
     adminUsers: string[];
     volume?: AdminVolumeState;
+    dataPivot?: AdminDataPivotState;
 }

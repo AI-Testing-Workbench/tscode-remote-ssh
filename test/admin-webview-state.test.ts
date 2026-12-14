@@ -55,6 +55,7 @@ class FakeElement {
     public selectionStart: number | null = null;
     public selectionEnd: number | null = null;
     public selectionDirection = 'none';
+    public rect = { left: 0, top: 0, right: 900, bottom: 300, width: 900, height: 300 };
 
     public constructor(
         private readonly tagName: string,
@@ -147,6 +148,10 @@ class FakeElement {
 
     public setCustomValidity(): void {}
 
+    public getBoundingClientRect(): typeof this.rect {
+        return this.rect;
+    }
+
     public get dataset(): Record<string, string> {
         return Object.fromEntries(Object.entries(this.attributes)
             .filter(([name]) => name.startsWith('data-'))
@@ -217,8 +222,8 @@ class FakeDocument extends FakeElement {
         this.listeners.set(type, listeners);
     }
 
-    public dispatch(type: string, target: FakeElement): void {
-        this.listeners.get(type)?.forEach(listener => listener({ target }));
+    public dispatch(type: string, target: FakeElement, properties: Record<string, unknown> = {}): void {
+        this.listeners.get(type)?.forEach(listener => listener({ target, ...properties }));
     }
 }
 
@@ -549,6 +554,130 @@ function createCollapsibleDocument(): { document: FakeDocument; uploadCard: Fake
 }
 
 describe('Admin Webview state', () => {
+    it('highlights the line and point of the hovered native tooltip area', () => {
+        const document = new FakeDocument();
+        const scroll = new FakeElement('div', { 'data-pivot-chart-frame': '' });
+        const chartData = {
+            width: 900, height: 300, left: 54, top: 18, plotWidth: 792, plotHeight: 234, recordMax: 2, userMax: 1,
+            buckets: [
+                { timestamp: 1_000, start: Date.parse('2026-12-12T15:00:00Z'), end: Date.parse('2026-12-12T16:00:00Z') },
+                { timestamp: 2_000, start: Date.parse('2026-12-13T04:15:00Z'), end: Date.parse('2026-12-13T05:00:00Z') },
+                { timestamp: 9_000, start: Date.parse('2026-12-13T17:00:00Z'), end: Date.parse('2026-12-13T18:00:00Z') },
+            ],
+            series: [
+                { key: 'total', label: '总创建数', axis: 'records', values: [0, 2, 0] },
+                { key: 'users', label: '去重用户数', axis: 'users', values: [0, 0, 0] },
+            ],
+        };
+        const chart = new FakeElement('svg', { 'data-pivot-chart': JSON.stringify(chartData) });
+        const total = new FakeElement('g', { 'data-series-key': 'total', stroke: 'blue' });
+        const users = new FakeElement('g', { 'data-series-key': 'users', stroke: 'green' });
+        const overlay = new FakeElement('path', { 'data-pivot-chart-overlay': '', 'data-pivot-hit-series': 'total', 'data-pivot-hit-index': '1' });
+        const nextOverlay = new FakeElement('path', { 'data-pivot-chart-overlay': '', 'data-pivot-hit-series': 'total', 'data-pivot-hit-index': '0' });
+        const userOverlay = new FakeElement('path', { 'data-pivot-chart-overlay': '', 'data-pivot-hit-series': 'users', 'data-pivot-hit-index': '1' });
+        const point = new FakeElement('circle', { 'data-chart-hover-point': '', visibility: 'hidden' });
+        [total, users, overlay, nextOverlay, userOverlay, point].forEach(child => chart.appendChild(child));
+        scroll.appendChild(chart);
+        document.appendChild(scroll);
+        runScript(document, {});
+
+        document.dispatch('pointermove', overlay, { clientX: 153, clientY: 18 });
+        expect(chart.classList.contains('has-active-series')).toBe(true);
+        expect(total.classList.contains('is-active')).toBe(true);
+        expect(users.classList.contains('is-active')).toBe(false);
+        expect(point.getAttribute('stroke')).toBe('blue');
+        expect(point.getAttribute('cx')).toBe('153');
+        expect(point.getAttribute('visibility')).toBe('visible');
+
+        document.dispatch('pointermove', nextOverlay, { clientX: 103.5, clientY: 135 });
+        expect(total.classList.contains('is-active')).toBe(true);
+        expect(point.getAttribute('cx')).toBe('54');
+
+        document.dispatch('pointermove', userOverlay, { clientX: 153, clientY: 252 });
+        expect(total.classList.contains('is-active')).toBe(false);
+        expect(users.classList.contains('is-active')).toBe(true);
+        expect(point.getAttribute('stroke')).toBe('green');
+
+        document.dispatch('pointerout', userOverlay);
+        expect(point.getAttribute('visibility')).toBe('hidden');
+        document.dispatch('pointermove', overlay, { clientX: 153, clientY: 18 });
+        document.dispatch('pointerout', overlay, { relatedTarget: nextOverlay });
+        expect(chart.classList.contains('has-active-series')).toBe(true);
+        document.dispatch('pointerout', nextOverlay);
+        expect(chart.classList.contains('has-active-series')).toBe(false);
+
+        chart.rect = { left: 0, top: 0, right: 450, bottom: 300, width: 450, height: 300 };
+        scroll.rect = { left: 0, top: 0, right: 450, bottom: 300, width: 450, height: 300 };
+        document.dispatch('pointermove', overlay, { clientX: 76.5, clientY: 18 });
+        expect(point.getAttribute('cx')).toBe('153');
+        expect(point.getAttribute('visibility')).toBe('visible');
+
+        chartData.buckets = [chartData.buckets[1]];
+        chartData.series = [{ key: 'total', label: '更新后的系列', axis: 'records', values: [2] }];
+        chart.setAttribute('data-pivot-chart', JSON.stringify(chartData));
+        overlay.setAttribute('data-pivot-hit-index', '0');
+        chart.rect = { left: 0, top: 0, right: 900, bottom: 300, width: 900, height: 300 };
+        scroll.rect = { left: 0, top: 0, right: 900, bottom: 300, width: 900, height: 300 };
+        document.dispatch('pointermove', overlay, { clientX: 450, clientY: 18 });
+        expect(point.getAttribute('cx')).toBe('450');
+        expect(total.classList.contains('is-active')).toBe(true);
+        overlay.setAttribute('data-pivot-hit-index', '9');
+        document.dispatch('pointermove', overlay, { clientX: 600, clientY: 18 });
+        expect(point.getAttribute('visibility')).toBe('hidden');
+    });
+
+    it('opens data pivot without sending an empty selection on first activation', () => {
+        const document = new FakeDocument();
+        const button = new FakeElement('button', { 'data-action': 'tab', 'data-tab': 'dataPivot' });
+        document.appendChild(button);
+        const runtime = runScript(document, {});
+
+        document.dispatch('click', button);
+
+        expect(runtime.messages).toContainEqual({ command: 'selectTab', tab: 'dataPivot' });
+    });
+
+    it('sends option changes to the host and restores only selection state', () => {
+        const createPivotDocument = () => {
+            const document = new FakeDocument();
+            const start = new FakeElement('input', { 'data-pivot-selection': 'rangeStart', value: '2026-12-10T08:00' });
+            const end = new FakeElement('input', { 'data-pivot-selection': 'rangeEnd', value: '2026-12-11T08:00' });
+            const interval = new FakeElement('select', { 'data-pivot-selection': 'interval', value: 'hour' });
+            const total = new FakeElement('input', { 'data-pivot-series': 'total', type: 'checkbox', checked: '' });
+            const users = new FakeElement('input', { 'data-pivot-series': 'users', type: 'checkbox', checked: '' });
+            [start, end, interval, total, users].forEach(field => document.appendChild(field));
+            return { document, start, end, interval, total, users };
+        };
+        const first = createPivotDocument();
+        const runtime = runScript(first.document, {});
+
+        first.start.value = '2026-12-10T09:00';
+        first.document.dispatch('change', first.start);
+        expect(runtime.messages).toContainEqual({
+            command: 'dataPivotOptions',
+            selection: {
+                rangeStart: '2026-12-10T09:00', rangeEnd: '2026-12-11T08:00', interval: 'hour', selectedSeries: null,
+            },
+        });
+        first.users.checked = false;
+        first.document.dispatch('change', first.users);
+        const selection = {
+            rangeStart: '2026-12-10T09:00', rangeEnd: '2026-12-11T08:00', interval: 'hour', selectedSeries: ['total'],
+        };
+        expect(runtime.messages).toContainEqual({ command: 'dataPivotOptions', selection });
+        expect(runtime.getState().dataPivotSelection).toEqual(selection);
+        expect(runtime.getState()).not.toHaveProperty('history');
+        expect(runtime.getState()).not.toHaveProperty('aggregate');
+
+        const restored = createPivotDocument();
+        runScript(restored.document, runtime.getState());
+        expect(restored.start.value).toBe(selection.rangeStart);
+        expect(restored.end.value).toBe(selection.rangeEnd);
+        expect(restored.interval.value).toBe('hour');
+        expect(restored.total.checked).toBe(true);
+        expect(restored.users.checked).toBe(false);
+    });
+
     it('restores every form control after the host replaces the page HTML', () => {
         const first = createFormDocument();
         const firstRuntime = runScript(first.document, {});

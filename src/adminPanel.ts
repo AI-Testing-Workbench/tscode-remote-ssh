@@ -13,6 +13,7 @@ import {
     RenewSettingsRequest,
     UploadImageFileInput,
     VolumeStatusResponse,
+    HistoryRecordResponse,
 } from './api/models';
 import { AdminRestApi, formatRestClientError, RestClient, RestClientError, REST_ERROR_CODES, UserRestApi } from './api/restClient';
 import {
@@ -40,7 +41,7 @@ import { parseGiteeRepositoryUrl as parseRepositoryUrl } from './giteeRepository
 import { renderAdminContent, renderAdminPage } from './adminWebview/view';
 import { ADMIN_DEFAULT_IMAGE_GROUPS, containerTypeOf } from './adminWebview/containerTypes';
 import { showCopyableErrorMessage } from './copyableErrorMessage';
-import type { AdminDefaultImage, AdminPanelState, AdminTab, AdminVolumeState } from './adminWebview/types';
+import type { AdminDataPivotState, AdminDefaultImage, AdminPanelState, AdminTab, AdminVolumeState } from './adminWebview/types';
 import {
     combineAbortSignals,
     formatContainerInitializationError,
@@ -48,6 +49,15 @@ import {
     type ContainerInitializationRunner,
 } from './containerInitializationPoller';
 import { InvalidContainerEndpointError, parseContainerEndpoint } from './containerEndpoint';
+import {
+    aggregateHistory,
+    getDataPivotIntervalOptions,
+    getDefaultDataPivotSelection,
+    isDataPivotInterval,
+    normalizeDataPivotSelection,
+    DataPivotValidationError,
+    type DataPivotSelection,
+} from './dataPivot';
 
 export const ADMIN_PANEL_VIEW_TYPE = 'testagentRemote.adminPanel';
 export const ADMIN_PANEL_TITLE = '管理员页面';
@@ -116,6 +126,10 @@ export class AdminPanel implements vscode.Disposable {
     private volumeSession: FileBrowserBridgeSession | undefined;
     private volumeTargetPath: string | undefined;
     private volumeRequestGeneration = 0;
+    private historyRecords: HistoryRecordResponse[] | undefined;
+    private historyRequestGeneration = 0;
+    private historyCalculationGeneration = 0;
+    private historyRequestInFlight = false;
     private disposed = false;
     private state: AdminPanelState = createInitialState();
 
@@ -207,6 +221,10 @@ export class AdminPanel implements vscode.Disposable {
         this.messageQueue = Promise.resolve();
         this.selectedImageFile = undefined;
         this.volumeTargetPath = undefined;
+        this.historyRecords = undefined;
+        this.historyRequestGeneration++;
+        this.historyCalculationGeneration++;
+        this.historyRequestInFlight = false;
         this.disposeVolumeSession();
         this.fileBrowserBridge.dispose();
         this.disposePanelResources();
@@ -255,7 +273,7 @@ export class AdminPanel implements vscode.Disposable {
                 return;
             case 'refresh':
             case 'retry':
-                await this.refresh(panel, generation);
+                await this.refresh(panel, generation, true, false, undefined, true);
                 this.completeOperation(panel, generation, message.command, requestId);
                 return;
             case 'selectImageFile':
@@ -272,7 +290,21 @@ export class AdminPanel implements vscode.Disposable {
                 }
                 return;
             case 'selectTab':
-                await this.selectTab(panel, generation, message.tab);
+                await this.selectTab(panel, generation, message.tab, undefined, message.dataPivotSelection);
+                return;
+            case 'dataPivotOptions':
+                if (this.state.status === 'ready' && this.state.activeTab === 'dataPivot') {
+                    await this.updateDataPivotSelection(panel, generation, message.selection);
+                }
+                return;
+            case 'retryDataPivot':
+                if (this.state.status === 'ready' && this.state.activeTab === 'dataPivot') {
+                    try {
+                        await this.loadDataPivot(panel, generation, this.state.dataPivot?.selection, undefined, true);
+                    } finally {
+                        this.completeOperation(panel, generation, message.command, requestId);
+                    }
+                }
                 return;
             case 'retryVolume':
                 this.operationInFlight = true;
@@ -444,11 +476,19 @@ export class AdminPanel implements vscode.Disposable {
         showLoading = true,
         allowDuringOperation = false,
         refreshVolume = this.state.activeTab === 'volume',
+        refreshDataPivot = false,
     ): Promise<void> {
         if (!this.isActive(panel, generation)) {
             return Promise.resolve();
         }
         if (this.refreshPromise) {
+            if (refreshDataPivot) {
+                return this.refreshPromise.then(async () => {
+                    if (this.isActive(panel, generation) && this.historyRecords) {
+                        await this.loadDataPivot(panel, generation, undefined, undefined, true);
+                    }
+                });
+            }
             return this.refreshPromise;
         }
         if (this.logOpen || this.selectOpen || this.isOperationInFlight(generation) && !allowDuringOperation) {
@@ -495,6 +535,11 @@ export class AdminPanel implements vscode.Disposable {
                 }
                 if (refreshVolume && this.state.activeTab === 'volume' && this.isActive(panel, generation)) {
                     await this.loadVolumeStatus(panel, generation, adminApi);
+                }
+                if (refreshDataPivot && this.historyRecords && this.isActive(panel, generation)) {
+                    await this.loadDataPivot(panel, generation, this.state.dataPivot?.selection, adminApi, true);
+                } else if (refreshDataPivot && this.state.activeTab === 'dataPivot' && this.state.dataPivot?.status === 'loading' && this.isActive(panel, generation)) {
+                    void this.loadDataPivot(panel, generation, this.state.dataPivot.selection, adminApi);
                 }
             } catch (error) {
                 logAdminError(this.logger, '管理员面板数据刷新失败', error, { error });
@@ -959,7 +1004,13 @@ export class AdminPanel implements vscode.Disposable {
         }
     }
 
-    private async selectTab(panel: vscode.WebviewPanel, generation: number, value: unknown, checkedAdminApi?: AdminRestApi): Promise<void> {
+    private async selectTab(
+        panel: vscode.WebviewPanel,
+        generation: number,
+        value: unknown,
+        checkedAdminApi?: AdminRestApi,
+        dataPivotSelection?: unknown,
+    ): Promise<void> {
         if (!isAdminTab(value)) {
             return;
         }
@@ -973,11 +1024,30 @@ export class AdminPanel implements vscode.Disposable {
             this.disposeVolumeSession();
             this.state.volume = { status: 'idle' };
         }
+        if (previousTab === 'dataPivot' && value !== 'dataPivot') {
+            this.historyCalculationGeneration++;
+        }
         if (value === 'volume') {
             this.clearRefreshTimer();
         }
         this.state.activeTab = value;
         this.state.search = '';
+        let invalidDataPivotSelection = false;
+        if (value === 'dataPivot') {
+            const requestedSelection = dataPivotSelection ?? this.state.dataPivot?.selection;
+            invalidDataPivotSelection = requestedSelection !== undefined && !isValidDataPivotSelection(requestedSelection);
+            const selection = !invalidDataPivotSelection
+                ? normalizeDataPivotSelection(requestedSelection)
+                : this.state.dataPivot?.selection ?? getDefaultDataPivotSelection();
+            this.state.dataPivot = {
+                ...this.state.dataPivot,
+                status: invalidDataPivotSelection ? 'error' : this.state.dataPivot?.status ?? 'idle',
+                error: invalidDataPivotSelection ? '数据透视选项无效，请重新选择时间范围和粒度。' : undefined,
+                errorKind: invalidDataPivotSelection ? 'selection' : undefined,
+                selection,
+                intervalOptions: getDataPivotIntervalOptions(selection.rangeStart, selection.rangeEnd),
+            };
+        }
         if (!this.isActive(panel, generation) || this.state.status !== 'ready') {
             return;
         }
@@ -988,6 +1058,209 @@ export class AdminPanel implements vscode.Disposable {
         if (value === 'volume' && previousTab !== 'volume') {
             await this.loadVolumeStatus(panel, generation, checkedAdminApi);
         }
+        if (value === 'dataPivot' && previousTab !== 'dataPivot' && !invalidDataPivotSelection) {
+            void this.loadDataPivot(panel, generation, this.state.dataPivot?.selection, checkedAdminApi);
+        }
+    }
+
+    private async updateDataPivotSelection(panel: vscode.WebviewPanel, generation: number, value: unknown): Promise<void> {
+        if (!this.isActive(panel, generation) || this.state.status !== 'ready' || this.state.activeTab !== 'dataPivot') {
+            return;
+        }
+        const adminApi = await this.authorize(panel, generation, false);
+        if (!this.isActive(panel, generation) || this.state.status !== 'ready' || this.state.activeTab !== 'dataPivot') {
+            return;
+        }
+        if (!adminApi) {
+            this.historyRecords = undefined;
+            this.setDataPivotRequestError(panel, generation, new AdminAccessDeniedError('管理员访问校验失败，无法读取历史数据'));
+            return;
+        }
+        if (!isValidDataPivotSelection(value)) {
+            const current = this.state.dataPivot ?? createInitialDataPivotState();
+            this.historyCalculationGeneration++;
+            this.state.dataPivot = {
+                ...current,
+                status: 'error',
+                errorKind: 'selection',
+                error: '数据透视选项无效，请重新选择时间范围和粒度。',
+            };
+            this.postAdminUpdate(panel, generation);
+            return;
+        }
+        const selection = normalizeDataPivotSelection(value, Date.now());
+        this.state.dataPivot = {
+            ...this.state.dataPivot,
+            status: this.state.dataPivot?.status ?? 'idle',
+            selection,
+            intervalOptions: getDataPivotIntervalOptions(selection.rangeStart, selection.rangeEnd),
+        };
+        if (this.historyRecords) {
+            void this.reaggregateHistory(panel, generation);
+        } else if (this.state.dataPivot.errorKind === 'selection') {
+            void this.loadDataPivot(panel, generation, selection, adminApi);
+        } else if (this.state.dataPivot.status !== 'loading') {
+            this.postAdminUpdate(panel, generation);
+        }
+    }
+
+    private async loadDataPivot(
+        panel: vscode.WebviewPanel,
+        generation: number,
+        selectionValue?: DataPivotSelection,
+        checkedAdminApi?: AdminRestApi,
+        force = false,
+    ): Promise<void> {
+        if (!this.isActive(panel, generation) || this.state.status !== 'ready' || !force && this.state.activeTab !== 'dataPivot') {
+            return;
+        }
+        if (selectionValue) {
+            const selection = normalizeDataPivotSelection(selectionValue);
+            this.state.dataPivot = {
+                ...this.state.dataPivot,
+                status: this.state.dataPivot?.status ?? 'idle',
+                selection,
+                intervalOptions: getDataPivotIntervalOptions(selection.rangeStart, selection.rangeEnd),
+            };
+        }
+        const requestGeneration = force ? ++this.historyRequestGeneration : this.historyRequestGeneration;
+        let startedRequest = false;
+        try {
+            const adminApi = checkedAdminApi ?? await this.authorize(panel, generation, false);
+            if (!this.isDataPivotRequestActive(panel, generation, requestGeneration)) {
+                return;
+            }
+            if (!adminApi) {
+                this.historyRecords = undefined;
+                throw new AdminAccessDeniedError('管理员访问校验失败，无法读取历史数据');
+            }
+            if (this.historyRecords && !force) {
+                await this.reaggregateHistory(panel, generation);
+                return;
+            }
+            if (this.historyRequestInFlight && !force) {
+                return;
+            }
+            this.historyRequestInFlight = true;
+            startedRequest = true;
+            this.historyCalculationGeneration++;
+            const currentPivot = this.state.dataPivot ?? createInitialDataPivotState();
+            this.state.dataPivot = {
+                ...currentPivot,
+                status: 'loading',
+                error: undefined,
+                errorKind: undefined,
+            };
+            if (this.state.activeTab === 'dataPivot') {
+                this.postAdminUpdate(panel, generation);
+            }
+            const history = await adminApi.getHistoryData();
+            if (!this.isDataPivotRequestActive(panel, generation, requestGeneration)) {
+                return;
+            }
+            this.historyRecords = history;
+            await this.reaggregateHistory(panel, generation);
+        } catch (error) {
+            if (!this.isDataPivotRequestActive(panel, generation, requestGeneration)) {
+                return;
+            }
+            this.setDataPivotRequestError(panel, generation, error);
+            logAdminError(this.logger, '历史数据加载失败', error, { error });
+        } finally {
+            if (startedRequest && this.historyRequestGeneration === requestGeneration) {
+                this.historyRequestInFlight = false;
+            }
+        }
+    }
+
+    private setDataPivotRequestError(panel: vscode.WebviewPanel, generation: number, error: unknown): void {
+        if (error instanceof AdminAccessDeniedError || error instanceof RestClientError && (error.statusCode === 401 || error.statusCode === 403)) {
+            this.historyRecords = undefined;
+            this.historyRequestGeneration++;
+            this.historyRequestInFlight = false;
+        }
+        const current = this.state.dataPivot ?? createInitialDataPivotState();
+        this.historyCalculationGeneration++;
+        this.state.dataPivot = {
+            ...current,
+            status: 'error',
+            errorKind: 'request',
+            aggregate: undefined,
+            error: getDataPivotErrorMessage(error),
+        };
+        if (this.state.activeTab === 'dataPivot') {
+            this.postAdminUpdate(panel, generation);
+        }
+    }
+
+    private async reaggregateHistory(panel: vscode.WebviewPanel, generation: number): Promise<void> {
+        const history = this.historyRecords;
+        if (!history || !this.isActive(panel, generation) || this.state.status !== 'ready') {
+            return;
+        }
+        const calculationGeneration = ++this.historyCalculationGeneration;
+        const pivot = this.state.dataPivot;
+        if (!pivot) {
+            return;
+        }
+        this.state.dataPivot = {
+            ...pivot,
+            status: 'loading',
+            error: undefined,
+            errorKind: undefined,
+        };
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        if (!this.isDataPivotCalculationActive(panel, generation, calculationGeneration)) {
+            return;
+        }
+        try {
+            const current = this.state.dataPivot;
+            if (!current) {
+                return;
+            }
+            const aggregate = aggregateHistory(history, current.selection);
+            this.state.dataPivot = {
+                ...current,
+                status: 'ready',
+                intervalOptions: getDataPivotIntervalOptions(current.selection.rangeStart, current.selection.rangeEnd),
+                aggregate,
+                error: undefined,
+                errorKind: undefined,
+            };
+            if (this.state.activeTab === 'dataPivot') {
+                this.postAdminUpdate(panel, generation);
+            }
+        } catch (error) {
+            if (!this.isDataPivotCalculationActive(panel, generation, calculationGeneration)) {
+                return;
+            }
+            const current = this.state.dataPivot;
+            if (!current) {
+                return;
+            }
+            this.state.dataPivot = {
+                ...current,
+                status: 'error',
+                intervalOptions: getDataPivotIntervalOptions(current.selection.rangeStart, current.selection.rangeEnd),
+                errorKind: 'selection',
+                error: getDataPivotErrorMessage(error),
+            };
+            if (this.state.activeTab === 'dataPivot') {
+                this.postAdminUpdate(panel, generation);
+            }
+        }
+    }
+
+    private isDataPivotRequestActive(panel: vscode.WebviewPanel, generation: number, requestGeneration: number): boolean {
+        return this.isActive(panel, generation)
+            && this.state.status === 'ready'
+            && this.historyRequestGeneration === requestGeneration;
+    }
+
+    private isDataPivotCalculationActive(panel: vscode.WebviewPanel, generation: number, calculationGeneration: number): boolean {
+        return this.isActive(panel, generation)
+            && this.state.status === 'ready'
+            && this.historyCalculationGeneration === calculationGeneration;
     }
 
     private async openContainerVolume(
@@ -1405,6 +1678,10 @@ export class AdminPanel implements vscode.Disposable {
         this.refreshPromise = undefined;
         this.loadPromise = undefined;
         this.volumeRequestGeneration++;
+        this.historyRequestGeneration++;
+        this.historyCalculationGeneration++;
+        this.historyRequestInFlight = false;
+        this.historyRecords = undefined;
         this.disposeVolumeSession();
         this.disposePanelResources();
     }
@@ -1463,6 +1740,16 @@ function createInitialState(): AdminPanelState {
         whitelistUsers: [],
         adminUsers: [],
         volume: { status: 'idle' },
+        dataPivot: createInitialDataPivotState(),
+    };
+}
+
+function createInitialDataPivotState(): AdminDataPivotState {
+    const selection = getDefaultDataPivotSelection();
+    return {
+        status: 'idle',
+        selection,
+        intervalOptions: getDataPivotIntervalOptions(selection.rangeStart, selection.rangeEnd),
     };
 }
 
@@ -1610,6 +1897,22 @@ function getVolumeErrorMessage(error: unknown): string {
         return '卷状态响应格式无效。';
     }
     return '卷配置或 FileBrowser Quantum 页面无法加载。';
+}
+
+function getDataPivotErrorMessage(error: unknown): string {
+    if (error instanceof DataPivotValidationError) {
+        return error.message;
+    }
+    if (error instanceof AdminAccessDeniedError) {
+        return '管理员访问校验失败，无法读取历史数据。';
+    }
+    if (error instanceof RestClientError && (error.statusCode === 401 || error.statusCode === 403)) {
+        return '当前管理员无权读取历史数据。';
+    }
+    if (error instanceof RestClientError && error.kind === 'response') {
+        return '历史数据响应格式无效。';
+    }
+    return `历史数据暂时无法加载：${formatRestClientError(error)}`;
 }
 
 function hasAdminDataChanged(previous: AdminPanelState, next: AdminData): boolean {
@@ -1891,7 +2194,16 @@ function isBlank(value: unknown): boolean {
 }
 
 function isAdminTab(value: unknown): value is AdminTab {
-    return value === 'images' || value === 'containers' || value === 'volume' || value === 'whitelist' || value === 'adminUsers';
+    return value === 'images' || value === 'containers' || value === 'volume' || value === 'whitelist' || value === 'adminUsers' || value === 'dataPivot';
+}
+
+function isValidDataPivotSelection(value: unknown): value is DataPivotSelection {
+    return isRecord(value)
+        && typeof value.rangeStart === 'string'
+        && typeof value.rangeEnd === 'string'
+        && isDataPivotInterval(value.interval)
+        && (value.selectedSeries === null
+            || Array.isArray(value.selectedSeries) && value.selectedSeries.every((entry: unknown) => typeof entry === 'string'));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

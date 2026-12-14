@@ -9,7 +9,7 @@ window.addEventListener('unhandledrejection', event => {
     console.error('管理员页面未处理的 Promise 错误', event.reason);
 });
 
-const tabKind = tab => tab === 'images' ? 'images' : tab === 'containers' ? 'containers' : tab === 'volume' ? 'volume' : tab === 'whitelist' ? 'whitelist' : 'adminUsers';
+const tabKind = tab => tab === 'images' ? 'images' : tab === 'containers' ? 'containers' : tab === 'volume' ? 'volume' : tab === 'whitelist' ? 'whitelist' : tab === 'dataPivot' ? 'dataPivot' : 'adminUsers';
 
 const getSavedState = () => {
     const saved = vscode.getState();
@@ -349,6 +349,10 @@ const post = (command, payload = {}, track = false) => {
 
 const getNodeKey = node => {
     if (!node || node.nodeType !== 1 || typeof node.getAttribute !== 'function') return '';
+    const pivotSeries = node.getAttribute('data-pivot-series');
+    if (pivotSeries !== null) return 'pivot-series:' + pivotSeries;
+    const pivotSelection = node.getAttribute('data-pivot-selection');
+    if (pivotSelection !== null) return 'pivot-selection:' + pivotSelection;
     const patchKey = node.getAttribute('data-patch-key');
     if (patchKey) return 'patch:' + patchKey;
     const formKey = node.getAttribute('data-form');
@@ -478,6 +482,12 @@ const morphNode = (current, next) => {
         current.parentNode?.replaceChild(replacement, current);
         return replacement;
     }
+    if (current.matches?.('[data-pivot-chart]')) {
+        if (current.getAttribute('data-pivot-chart') === next.getAttribute('data-pivot-chart')) return current;
+        const replacement = next.cloneNode(true);
+        current.parentNode?.replaceChild(replacement, current);
+        return replacement;
+    }
     if (current.matches?.('[data-log-modal]') && getSavedLogState().open === true
         || current.matches?.('[data-custom-select].open')) {
         return current;
@@ -528,6 +538,7 @@ const applyAdminUpdate = html => {
     updateAutomationTaskFields();
     updateDefaultImageSelection();
     restoreListState();
+    restoreDataPivotSelection();
     syncCustomSelects();
     applyListView();
     setupVolumeFrame();
@@ -606,6 +617,109 @@ const startLoading = button => {
     button.classList.add('is-loading');
     button.setAttribute('aria-busy', 'true');
     return true;
+};
+
+const getDataPivotSelection = () => {
+    const saved = getSavedState();
+    return saved.dataPivotSelection && typeof saved.dataPivotSelection === 'object' ? saved.dataPivotSelection : {};
+};
+
+const saveDataPivotSelection = selection => {
+    const saved = getSavedState();
+    vscode.setState({ ...saved, dataPivotSelection: selection });
+};
+
+const readDataPivotSelection = includeSeries => {
+    const saved = getDataPivotSelection();
+    const selection = { ...saved, selectedSeries: Array.isArray(saved.selectedSeries) ? saved.selectedSeries : null };
+    const fields = Array.from(document.querySelectorAll('[data-pivot-selection]'));
+    fields.forEach(field => {
+        selection[field.getAttribute('data-pivot-selection')] = field.value;
+    });
+    const seriesFields = Array.from(document.querySelectorAll('[data-pivot-series]'));
+    const selected = seriesFields
+        .filter(field => field.checked)
+        .map(field => field.getAttribute('data-pivot-series'));
+    if (includeSeries && seriesFields.length) selection.selectedSeries = selected;
+    return selection;
+};
+
+const restoreDataPivotSelection = () => {
+    const saved = getDataPivotSelection();
+    document.querySelectorAll('[data-pivot-selection]').forEach(field => {
+        const key = field.getAttribute('data-pivot-selection');
+        if (typeof saved[key] === 'string') field.value = saved[key];
+    });
+    if (Array.isArray(saved.selectedSeries)) {
+        const selected = new Set(saved.selectedSeries);
+        document.querySelectorAll('[data-pivot-series]').forEach(field => {
+            field.checked = selected.has(field.getAttribute('data-pivot-series'));
+        });
+    }
+};
+
+const sendDataPivotSelection = includeSeries => {
+    const selection = readDataPivotSelection(includeSeries);
+    saveDataPivotSelection(selection);
+    post('dataPivotOptions', { selection });
+};
+
+const pivotChartCache = new WeakMap();
+const clearPivotChartHover = chart => {
+    chart.classList.remove('has-active-series');
+    chart.querySelectorAll('[data-series-key]').forEach(group => group.classList.remove('is-active'));
+    chart.querySelector('[data-chart-hover-point]')?.setAttribute('visibility', 'hidden');
+    const cached = pivotChartCache.get(chart);
+    if (cached) cached.activeKey = undefined;
+};
+const updatePivotChartHover = event => {
+    const overlay = event.target;
+    if (!overlay || !overlay.matches || !overlay.matches('[data-pivot-chart-overlay]')) return;
+    const chart = overlay.closest('[data-pivot-chart]');
+    if (!chart) return;
+    const raw = chart.getAttribute('data-pivot-chart');
+    let cached = pivotChartCache.get(chart);
+    if (!cached || cached.raw !== raw) {
+        try {
+            cached = { raw, data: JSON.parse(raw), activeKey: undefined };
+            pivotChartCache.set(chart, cached);
+        } catch {
+            clearPivotChartHover(chart);
+            return;
+        }
+    }
+    const data = cached.data;
+    const buckets = data.buckets;
+    const nearest = Number(overlay.getAttribute('data-pivot-hit-index'));
+    const active = data.series.find(series => series.key === overlay.getAttribute('data-pivot-hit-series'));
+    if (!buckets.length || !active || !Number.isInteger(nearest) || nearest < 0 || nearest >= buckets.length) {
+        clearPivotChartHover(chart);
+        return;
+    }
+    const first = buckets[0].timestamp;
+    const last = buckets[buckets.length - 1].timestamp;
+    const xAt = index => first === last ? data.left + data.plotWidth / 2
+        : data.left + (buckets[index].timestamp - first) / (last - first) * data.plotWidth;
+    let activeGroup;
+    if (cached.activeKey !== active.key) {
+        chart.querySelectorAll('[data-series-key]').forEach(group => {
+            const selected = group.getAttribute('data-series-key') === active.key;
+            group.classList.toggle('is-active', selected);
+            if (selected) activeGroup = group;
+        });
+        cached.activeKey = active.key;
+    } else {
+        activeGroup = Array.from(chart.querySelectorAll('[data-series-key]')).find(group => group.getAttribute('data-series-key') === active.key);
+    }
+    chart.classList.add('has-active-series');
+    const point = chart.querySelector('[data-chart-hover-point]');
+    const max = active.axis === 'users' ? data.userMax : data.recordMax;
+    if (point) {
+        point.setAttribute('cx', String(xAt(nearest)));
+        point.setAttribute('cy', String(data.top + data.plotHeight - active.values[nearest] / max * data.plotHeight));
+        point.setAttribute('stroke', activeGroup?.getAttribute('stroke') || 'currentColor');
+        point.setAttribute('visibility', 'visible');
+    }
 };
 
 const validateRenewSettingsForm = form => {
@@ -985,7 +1099,11 @@ document.addEventListener('click', event => {
         saveListState();
         const saved = getSavedState();
         vscode.setState({ ...saved, listKind: tabKind(button.getAttribute('data-tab')) });
-        post('selectTab', { tab: button.getAttribute('data-tab') });
+        const tab = button.getAttribute('data-tab');
+        const pivotSelection = getDataPivotSelection();
+        const hasSelection = typeof pivotSelection.rangeStart === 'string' && typeof pivotSelection.rangeEnd === 'string'
+            && typeof pivotSelection.interval === 'string' && (pivotSelection.selectedSeries === null || Array.isArray(pivotSelection.selectedSeries));
+        post('selectTab', { tab, ...(tab === 'dataPivot' && hasSelection ? { dataPivotSelection: pivotSelection } : {}) });
         return;
     }
 
@@ -1022,6 +1140,10 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', event => {
     const select = event.target;
+    if (select && select.matches && (select.matches('[data-pivot-selection]') || select.matches('[data-pivot-series]'))) {
+        sendDataPivotSelection(select.matches('[data-pivot-series]'));
+        return;
+    }
     if (select && select.matches && select.matches('[data-field]')) saveFormState(select);
     if (select && select.matches && select.matches('.native-select')) syncCustomSelect(select);
     if (select && select.matches && select.matches('[data-field="type"]')) {
@@ -1041,6 +1163,14 @@ document.addEventListener('change', event => {
 
 document.addEventListener('focusin', saveFocusState);
 document.addEventListener('focusout', clearFocusState);
+document.addEventListener('pointermove', updatePivotChartHover);
+document.addEventListener('pointerout', event => {
+    const target = event.target;
+    if (!target || !target.matches || !target.matches('[data-pivot-chart-overlay]')) return;
+    const chart = target.closest('[data-pivot-chart]');
+    if (event.relatedTarget?.matches?.('[data-pivot-chart-overlay]') && event.relatedTarget.closest('[data-pivot-chart]') === chart) return;
+    if (chart) clearPivotChartHover(chart);
+});
 document.addEventListener('select', saveFocusState);
 document.addEventListener('keyup', saveFocusState);
 document.addEventListener('mouseup', saveFocusState);
@@ -1115,6 +1245,7 @@ updateGiteeMode();
 updateAutomationTaskFields();
 updateDefaultImageSelection();
 restoreListState();
+restoreDataPivotSelection();
 syncCustomSelects();
 applyListView();
 restoreLogState();

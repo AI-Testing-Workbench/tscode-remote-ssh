@@ -74,7 +74,7 @@ describe('AdminPanel', () => {
         expect(panel.webview.html).toContain('镜像管理');
         expect(panel.webview.html).toContain('容器管理');
         expect([...panel.webview.html.matchAll(/data-action="tab" data-tab="([^"]+)"/g)].map(match => match[1])).toEqual([
-            'images', 'containers', 'volume', 'whitelist', 'adminUsers',
+            'images', 'containers', 'volume', 'whitelist', 'adminUsers', 'dataPivot',
         ]);
         expect(panel.webview.html).toContain('白名单用户');
         expect(panel.webview.html).toContain('管理员用户');
@@ -94,6 +94,311 @@ describe('AdminPanel', () => {
         expect(panel.webview.html).not.toContain('scope-label');
         expect(panel.webview.html).toContain('script-src \'nonce-');
         expect(panel.webview.html).not.toContain('主题切换');
+    });
+
+    it('loads history only when the data pivot tab opens and reuses it for local changes', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+
+        await adminPanel.open();
+        expect(adminApi.getHistoryData).not.toHaveBeenCalled();
+
+        const initialSelection = {
+            rangeStart: '2026-12-10T08:00',
+            rangeEnd: '2026-12-11T08:00',
+            interval: 'auto',
+            selectedSeries: null,
+        };
+        await send(panel, { command: 'selectTab', tab: 'dataPivot', dataPivotSelection: initialSelection });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)?.status).toBe('ready'));
+        expect(adminApi.getHistoryData).toHaveBeenCalledOnce();
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ command: 'adminUpdate' }));
+
+        await send(panel, {
+            command: 'dataPivotOptions',
+            selection: { ...initialSelection, interval: 'hour', selectedSeries: [] },
+        });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)).toMatchObject({
+            status: 'ready',
+            selection: { interval: 'hour', selectedSeries: [] },
+            aggregate: { series: [] },
+        }));
+        expect(adminApi.getHistoryData).toHaveBeenCalledOnce();
+
+        await send(panel, { command: 'selectTab', tab: 'adminUsers' });
+        await send(panel, { command: 'refresh' });
+        await vi.waitFor(() => expect(adminApi.getHistoryData).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)?.status).toBe('ready'));
+        await send(panel, { command: 'selectTab', tab: 'dataPivot' });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)?.status).toBe('ready'));
+        expect(adminApi.getHistoryData).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps history endpoint failures inside the data pivot and supports retry', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.getHistoryData = vi.fn()
+            .mockRejectedValueOnce(new Error('history connection failed'))
+            .mockResolvedValueOnce([]);
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'dataPivot' });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)).toMatchObject({ status: 'error', errorKind: 'request' }));
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            command: 'adminUpdate',
+            html: expect.stringContaining('历史数据暂时无法加载'),
+        }));
+        expect(panel.webview.html).toContain('data-tab="adminUsers"');
+        expect(panel.webview.html).toContain('管理员页面</h1>');
+        expect(adminApi.getHistoryData).toHaveBeenCalledOnce();
+
+        await send(panel, { command: 'retryDataPivot' });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)?.status).toBe('ready'));
+        expect(adminApi.getHistoryData).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+        [new RestClientError('http', 'unauthorized', 'unauthorized', 401), '当前管理员无权读取历史数据'],
+        [new RestClientError('http', 'forbidden', 'forbidden', 403), '当前管理员无权读取历史数据'],
+        [new RestClientError('http', 'server_error', 'server failed', 500), '历史数据暂时无法加载'],
+        [new RestClientError('network', 'network_error', 'network failed'), '历史数据暂时无法加载'],
+    ])('isolates history API failure %# from other administrator tabs', async (error, message) => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.getHistoryData = vi.fn().mockRejectedValue(error);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'dataPivot' });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)).toMatchObject({
+            status: 'error', errorKind: 'request', error: expect.stringContaining(message),
+        }));
+        await send(panel, { command: 'selectTab', tab: 'adminUsers' });
+        expect(panel.webview.html).toContain('data-patch-key="tab-admin"');
+    });
+
+    it('rechecks access before querying or recomputing history', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const userApi = createUserApi(true);
+        const checkAdmin = vi.mocked(userApi.checkAdmin);
+        checkAdmin.mockResolvedValueOnce({ admin: true, limit: 'none' });
+        checkAdmin.mockResolvedValue({ admin: false, limit: 'user' });
+        const adminPanel = createPanel({ userApiFactory: () => userApi, adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'dataPivot' });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)).toMatchObject({ status: 'error', errorKind: 'request' }));
+        expect(adminApi.getHistoryData).not.toHaveBeenCalled();
+        expect(getDataPivotState(adminPanel)?.aggregate).toBeUndefined();
+
+        await send(panel, { command: 'selectTab', tab: 'adminUsers' });
+        expect(panel.webview.html).toContain('data-patch-key="tab-admin"');
+    });
+
+    it('rejects forged selection intervals and preserves the last valid selection', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+        const validSelection = {
+            rangeStart: '2026-12-10T08:00', rangeEnd: '2026-12-11T08:00', interval: 'hour', selectedSeries: null,
+        };
+
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'dataPivot', dataPivotSelection: validSelection });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)?.status).toBe('ready'));
+        await send(panel, { command: 'dataPivotOptions', selection: { ...validSelection, interval: 'invalid' } });
+
+        expect(getDataPivotState(adminPanel)).toMatchObject({
+            status: 'error',
+            errorKind: 'selection',
+            selection: { interval: 'hour' },
+        });
+        expect(adminApi.getHistoryData).toHaveBeenCalledOnce();
+    });
+
+    it('does not refetch history during periodic administrator refreshes', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({
+            adminApiFactory: () => adminApi,
+            getSettings: () => ({
+                backendApiUrl: 'https://api.example.test', userName: 'root', skipKnownHostsCheck: true,
+                historyLimit: 5, statusSyncInterval: 0.05, debug: false, disableClientValidation: true,
+            }),
+        });
+
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'dataPivot' });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)?.status).toBe('ready'));
+        await vi.waitFor(() => expect(vi.mocked(adminApi.listContainers).mock.calls.length).toBeGreaterThan(1));
+
+        expect(adminApi.getHistoryData).toHaveBeenCalledOnce();
+    });
+
+    it('recovers an initial history request that resolves while global refresh is loading', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        let resolveHistory!: (value: Awaited<ReturnType<AdminRestApi['getHistoryData']>>) => void;
+        let resolveContainers!: (value: Awaited<ReturnType<AdminRestApi['listContainers']>>) => void;
+        const firstHistory = new Promise<Awaited<ReturnType<AdminRestApi['getHistoryData']>>>(resolve => { resolveHistory = resolve; });
+        const refreshedContainers = new Promise<Awaited<ReturnType<AdminRestApi['listContainers']>>>(resolve => { resolveContainers = resolve; });
+        adminApi.getHistoryData = vi.fn().mockReturnValueOnce(firstHistory).mockResolvedValueOnce([]);
+        adminApi.listContainers = vi.fn().mockResolvedValueOnce({ containers: [sampleContainer()] }).mockReturnValueOnce(refreshedContainers);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'dataPivot' });
+        await vi.waitFor(() => expect(adminApi.getHistoryData).toHaveBeenCalledOnce());
+        panel.fireMessage({ command: 'refresh' });
+        await vi.waitFor(() => expect(adminApi.listContainers).toHaveBeenCalledTimes(2));
+        resolveHistory([]);
+        await flushMessages();
+        resolveContainers({ containers: [sampleContainer()] });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)?.status).toBe('ready'));
+        expect(adminApi.getHistoryData).toHaveBeenCalledTimes(2);
+    });
+
+    it('discards superseded option calculations instead of posting stale series', async () => {
+        vi.useFakeTimers();
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+        const initialSelection = {
+            rangeStart: '2026-12-10T08:00', rangeEnd: '2026-12-11T08:00', interval: 'hour', selectedSeries: null,
+        };
+
+        await adminPanel.open();
+        panel.fireMessage({ command: 'selectTab', tab: 'dataPivot', dataPivotSelection: initialSelection });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(getDataPivotState(adminPanel)?.status).toBe('ready');
+        panel.webview.postMessage.mockClear();
+
+        panel.fireMessage({ command: 'dataPivotOptions', selection: { ...initialSelection, selectedSeries: ['users'] } });
+        panel.fireMessage({ command: 'dataPivotOptions', selection: { ...initialSelection, selectedSeries: ['total'] } });
+        for (let index = 0; index < 30; index++) {
+            await Promise.resolve();
+        }
+        expect(getDataPivotState(adminPanel)?.selection.selectedSeries).toEqual(['total']);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(getDataPivotState(adminPanel)).toMatchObject({
+            status: 'ready',
+            selection: { selectedSeries: ['total'] },
+            aggregate: { series: [{ key: 'total' }] },
+        });
+        expect(panel.webview.postMessage).toHaveBeenCalledTimes(1);
+        expect(adminApi.getHistoryData).toHaveBeenCalledOnce();
+    });
+
+    it('feeds charts aggregated data from a 10,000-record mock rather than raw history', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const records = Array.from({ length: 10_000 }, (_unused, index) => ({
+            service_id: `private-history-record-${index}`,
+            container_type: ['testagent_cloud', 'autotest_cloud', 'future-type'][index % 3],
+            user_id: `mock-user-${index % 200}`,
+            gitee_user: index % 2 ? 'mock-user' : '',
+            gitee_repository: '',
+            gitee_branch: null,
+            gitee_url: '',
+            authorize_general_account: Boolean(index % 2),
+            created_time: new Date(Date.UTC(2026, 0, 1) + index * 60 * 60 * 1000).toISOString(),
+            deleted_time: null,
+        }));
+        adminApi.getHistoryData = vi.fn(async () => records);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, {
+            command: 'selectTab', tab: 'dataPivot',
+            dataPivotSelection: { rangeStart: '2026-01-01T00:00', rangeEnd: '2027-03-01T00:00', interval: 'day', selectedSeries: ['total', 'users'] },
+        });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)?.status).toBe('ready'));
+
+        expect(getDataPivotState(adminPanel)?.aggregate?.includedRecordCount).toBe(10_000);
+        expect(getDataPivotState(adminPanel)?.aggregate?.buckets.length).toBeLessThanOrEqual(2_000);
+        const sentMessages = JSON.stringify(panel.webview.postMessage.mock.calls);
+        expect(sentMessages).toContain('data-pivot-line-chart');
+        expect(sentMessages).not.toContain('private-history-record-9999');
+        expect(sentMessages).not.toContain('mock-user-199');
+    });
+
+    it('renders 2,000 populated time buckets from 10,000 mocked records with bounded SVG nodes', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const start = Date.UTC(2026, 0, 1);
+        const records = Array.from({ length: 10_000 }, (_unused, index) => ({
+            service_id: `dense-private-${index}`,
+            container_type: ['testagent_cloud', 'autotest_cloud', 'future-type'][index % 3],
+            user_id: `user-${index % 250}`,
+            gitee_user: index % 2 ? 'user' : '',
+            gitee_repository: '',
+            gitee_branch: null,
+            gitee_url: '',
+            authorize_general_account: false,
+            created_time: new Date(start + (index % 2_000) * 60 * 60 * 1000).toISOString(),
+            deleted_time: null,
+        }));
+        adminApi.getHistoryData = vi.fn(async () => records);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, {
+            command: 'selectTab', tab: 'dataPivot',
+            dataPivotSelection: { rangeStart: '2026-01-01T08:00', rangeEnd: '2026-03-25T16:00', interval: 'hour', selectedSeries: null },
+        });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)?.status).toBe('ready'));
+
+        const aggregate = getDataPivotState(adminPanel)?.aggregate;
+        expect(aggregate?.includedRecordCount).toBe(10_000);
+        expect(aggregate?.buckets).toHaveLength(2_000);
+        expect(aggregate?.series.find(series => series.key === 'total')?.values).toEqual(Array(2_000).fill(5));
+        const sentMessages = JSON.stringify(panel.webview.postMessage.mock.calls);
+        expect(sentMessages).toContain('chart-point');
+        expect(sentMessages).not.toContain('dense-private-9999');
+        expect((sentMessages.match(/chart-point/g) ?? []).length).toBe(aggregate?.series.length);
+        expect((sentMessages.match(/chart-x-tick/g) ?? [])).toHaveLength(2_000);
+        expect((sentMessages.match(/chart-x-label/g) ?? [])).toHaveLength(2_000);
+        expect((sentMessages.match(/data-pivot-chart-overlay/g) ?? [])).toHaveLength(2_000 * (aggregate?.series.length ?? 0));
+        expect(sentMessages).not.toContain('data-pivot-chart-scroll');
+    });
+
+    it('discards history responses from a disposed panel and does not retain its cache', async () => {
+        const firstPanel = createWebviewPanel();
+        const secondPanel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValueOnce(firstPanel as never).mockReturnValueOnce(secondPanel as never);
+        const adminApi = createAdminApi();
+        let resolveOld!: (value: Awaited<ReturnType<AdminRestApi['getHistoryData']>>) => void;
+        const oldRequest = new Promise<Awaited<ReturnType<AdminRestApi['getHistoryData']>>>(resolve => { resolveOld = resolve; });
+        adminApi.getHistoryData = vi.fn().mockReturnValueOnce(oldRequest).mockResolvedValueOnce([]);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(firstPanel, { command: 'selectTab', tab: 'dataPivot' });
+        await vi.waitFor(() => expect(adminApi.getHistoryData).toHaveBeenCalledOnce());
+        firstPanel.dispose();
+        await adminPanel.open();
+        await send(secondPanel, { command: 'selectTab', tab: 'dataPivot' });
+        await vi.waitFor(() => expect(getDataPivotState(adminPanel)?.status).toBe('ready'));
+        resolveOld([{ service_id: 'old-secret', container_type: 'old', user_id: 'old', gitee_user: '', gitee_repository: '', gitee_branch: null, gitee_url: '', authorize_general_account: false, created_time: '2026-12-11T00:00:00Z', deleted_time: null }]);
+        await flushMessages();
+
+        expect(adminApi.getHistoryData).toHaveBeenCalledTimes(2);
+        expect(getDataPivotState(adminPanel)?.aggregate?.includedRecordCount).toBe(0);
+        expect(JSON.stringify(secondPanel.webview.postMessage.mock.calls)).not.toContain('old-secret');
     });
 
     it('reloads renewal configuration on refresh and after saving server values', async () => {
@@ -2749,6 +3054,7 @@ function createAdminApi(): AdminRestApi {
         listOrphanContainers: vi.fn(async () => ({ container_ids: ['orphan-container-1', 'orphan-container-2'] })),
             deleteOrphanContainers: vi.fn(async () => undefined),
         getContainer: vi.fn(async () => sampleContainer()),
+        getHistoryData: vi.fn(async () => []),
         getRenewSettings: vi.fn(async () => ({ renew_time: 24, renew_max: 3 })),
         setRenewSettings: vi.fn(async settings => settings),
         getContainerLog: vi.fn(async () => 'log'),
@@ -2789,6 +3095,10 @@ function createDefaultImages(testagentCloud: string | null, autotestCloud: strin
         { type: 'testagent_cloud', fullName: testagentCloud },
         { type: 'autotest_cloud', fullName: autotestCloud },
     ];
+}
+
+function getDataPivotState(panel: AdminPanel): AdminPanelState['dataPivot'] {
+    return (panel as unknown as { state: AdminPanelState }).state.dataPivot;
 }
 
 function sampleContainer() {

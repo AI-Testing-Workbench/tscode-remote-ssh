@@ -29,6 +29,7 @@ import {
     GitReportResponse,
     GitStateResponse,
     GiteeUrlsResponse,
+    HistoryRecordResponse,
     ImageDeleteRequest,
     ImageListResponse,
     ImageReferenceRequest,
@@ -185,6 +186,7 @@ export interface AdminRestApi {
     unsetDefaultImage(type?: ContainerTypeValue): Promise<void>;
     createContainer(request: AdminCreateContainerRequest): Promise<AdminCreateContainerResponse>;
     listContainers(): Promise<AdminContainerListResponse>;
+    getHistoryData(): Promise<HistoryRecordResponse[]>;
     listOrphanContainers(): Promise<OrphanContainerListResponse>;
     deleteOrphanContainers(request: OrphanContainerDeleteRequest): Promise<void>;
     getContainer(serviceId: string): Promise<AdminContainerResponse>;
@@ -435,6 +437,13 @@ export class RestClient {
             listContainers: () => this.requestJson<AdminContainerListResponse>('GET', '/admin/containers', {
                 timeoutMs: DEFAULT_ADMIN_CONTAINER_LIST_TIMEOUT_MS,
             }),
+            getHistoryData: async () => {
+                const response = await this.requestJson<unknown>('GET', '/admin/data/history');
+                if (!Array.isArray(response) || response.some(record => !isRecord(record) || Array.isArray(record))) {
+                    throw new RestClientError('response', REST_ERROR_CODES.INVALID_RESPONSE, '后端 云端沙箱 管理服务返回了无效的历史记录响应');
+                }
+                return response as HistoryRecordResponse[];
+            },
             listOrphanContainers: () => this.requestJson<OrphanContainerListResponse>('GET', '/admin/containers/orphans'),
             deleteOrphanContainers: request => this.requestNoContent('POST', '/admin/containers/orphans/delete', { jsonBody: request }),
             getContainer: serviceId => this.requestJson<AdminContainerResponse>('GET', this.servicePath('/admin/containers', serviceId)),

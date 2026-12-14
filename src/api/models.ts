@@ -242,6 +242,19 @@ export interface VolumeStatusResponse {
     filebrowser_password: string | null;
 }
 
+export interface HistoryRecordResponse {
+    service_id: string;
+    container_type: string;
+    user_id: string;
+    gitee_user: string;
+    gitee_repository: string;
+    gitee_branch: string | null;
+    gitee_url: string;
+    authorize_general_account: boolean;
+    created_time: string;
+    deleted_time: string | null;
+}
+
 export interface ExpirationRequest {
     expiration_hours: number;
 }

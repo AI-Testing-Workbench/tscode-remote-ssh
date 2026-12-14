@@ -67,6 +67,11 @@ describe('RestClient', () => {
         await client.admin.unsetDefaultImage('autotest_cloud');
         await client.admin.createContainer({ user_id: 'user-1', replace: 'service-1' });
         await client.admin.listContainers();
+        transport.mockImplementationOnce(async request => {
+            requests.push(request);
+            return jsonResponse(200, []);
+        });
+        await client.admin.getHistoryData();
         await client.admin.listOrphanContainers();
         await client.admin.deleteOrphanContainers({ container_ids: ['orphan-1'] });
         await client.admin.getContainer('service/1');
@@ -106,6 +111,7 @@ describe('RestClient', () => {
             'POST /v1/admin/images/default/unset',
             'POST /v1/admin/containers',
             'GET /v1/admin/containers',
+            'GET /v1/admin/data/history',
             'GET /v1/admin/containers/orphans',
             'POST /v1/admin/containers/orphans/delete',
             'GET /v1/admin/containers/service%2F1',
@@ -144,11 +150,12 @@ describe('RestClient', () => {
         expect(requests[15].timeoutMs).toBe(DEFAULT_LONG_RUNNING_TIMEOUT_MS);
         expect(requests[16].timeoutMs).toBe(DEFAULT_ADMIN_CONTAINER_LIST_TIMEOUT_MS);
         expect(requests[17].timeoutMs).toBe(DEFAULT_REST_TIMEOUT_MS);
+        expect(requests[18].timeoutMs).toBe(DEFAULT_REST_TIMEOUT_MS);
         expect(requests[4].timeoutMs).toBe(DEFAULT_LIFECYCLE_TIMEOUT_MS);
         expect(requests[5].timeoutMs).toBe(DEFAULT_LIFECYCLE_TIMEOUT_MS);
-        expect(requests[21].timeoutMs).toBe(DEFAULT_LIFECYCLE_TIMEOUT_MS);
+        expect(requests[22].timeoutMs).toBe(DEFAULT_LIFECYCLE_TIMEOUT_MS);
         expect(requests[25].timeoutMs).toBe(DEFAULT_LIFECYCLE_TIMEOUT_MS);
-        expect(requests[27].timeoutMs).toBe(DEFAULT_LIFECYCLE_TIMEOUT_MS);
+        expect(requests[28].timeoutMs).toBe(DEFAULT_LIFECYCLE_TIMEOUT_MS);
         expect(multipartBody).toContain('name="auto_push"');
         expect(multipartBody).toContain('name="file"; filename="image.tar"');
         expect(multipartBody).toContain('tar');
@@ -796,6 +803,65 @@ describe('RestClient', () => {
             code: REST_ERROR_CODES.REQUEST,
         });
         expect(transport).not.toHaveBeenCalled();
+    });
+
+    it('loads history as a direct array through the protected administrator endpoint', async () => {
+        const history = [{
+            service_id: 'history-1',
+            container_type: 'future_container_type',
+            user_id: 'user-1',
+            gitee_user: '',
+            gitee_repository: '',
+            gitee_branch: null,
+            gitee_url: '',
+            authorize_general_account: false,
+            created_time: '2026-12-11T08:00:00+08:00',
+            deleted_time: null,
+        }];
+        const { requests, transport } = createTransport(jsonResponse(200, history));
+        const client = new RestClient('https://api.example.test/v1', { transport, operatorUserId: ' admin-1 ' });
+
+        await expect(client.admin.getHistoryData()).resolves.toEqual(history);
+        expect(requests).toHaveLength(1);
+        expect(requests[0].method).toBe('GET');
+        expect(requests[0].url.pathname).toBe('/v1/admin/data/history');
+        expect(requests[0].url.search).toBe('');
+        expect(requests[0].headers[ADMIN_OPERATOR_USER_ID_HEADER]).toBe('admin-1');
+    });
+
+    it('propagates history endpoint HTTP and network failures', async () => {
+        for (const statusCode of [401, 403, 500]) {
+            const { transport } = createTransport(jsonResponse(statusCode, {
+                code: `history_${statusCode}`,
+                message: `history error ${statusCode}`,
+            }));
+            const client = new RestClient('https://api.example.test', { transport, operatorUserId: 'admin-1' });
+
+            await expect(client.admin.getHistoryData()).rejects.toMatchObject({
+                kind: 'http',
+                code: `history_${statusCode}`,
+                statusCode,
+            });
+        }
+
+        const { transport } = createTransport(new Error('connection refused'));
+        const client = new RestClient('https://api.example.test', { transport, operatorUserId: 'admin-1' });
+        await expect(client.admin.getHistoryData()).rejects.toMatchObject({
+            kind: 'network',
+            code: REST_ERROR_CODES.NETWORK,
+        });
+    });
+
+    it('rejects history responses that are not a direct JSON array', async () => {
+        for (const value of [{ history: [] }, [null], ['invalid'], [[]]]) {
+            const { transport } = createTransport(jsonResponse(200, value));
+            const client = new RestClient('https://api.example.test', { transport, operatorUserId: 'admin-1' });
+
+            await expect(client.admin.getHistoryData()).rejects.toMatchObject({
+                kind: 'response',
+                code: REST_ERROR_CODES.INVALID_RESPONSE,
+            });
+        }
     });
 
     it('maps empty URLs, HTTP errors, invalid JSON, and network failures to stable errors', async () => {
