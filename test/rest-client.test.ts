@@ -488,7 +488,7 @@ describe('RestClient', () => {
         }
     });
 
-    it('reports long-running upload timeouts separately and explains that the server may still be processing', async () => {
+    it('reports long-running upload timeouts without exposing the wait duration', async () => {
         const timeout = new Error('request timed out');
         const { transport } = createTransport(timeout);
         const client = new RestClient('https://api.example.test', { transport });
@@ -499,7 +499,7 @@ describe('RestClient', () => {
             auto_push: false,
         })).rejects.toMatchObject({
             code: 'request_timeout',
-            message: '上传镜像超时 (已等待 20 分钟仍未收到响应)，正在重试中...',
+            message: '上传镜像超时 (仍未收到响应)，正在重试中...',
         });
     });
 
@@ -541,7 +541,7 @@ describe('RestClient', () => {
         const error = await client.admin.listImages().catch(value => value);
         expect(error).toMatchObject({
             code: 'request_timeout',
-            message: '后端 云端沙箱 管理服务请求超时 (已等待 15 秒，HTTP 状态码 504，仍未收到响应)，正在重试中...',
+            message: '后端 云端沙箱 管理服务请求超时 (HTTP 状态码 504，仍未收到响应)，正在重试中...',
             statusCode: 504,
             cause: {
                 code: 'backend_timeout',
@@ -552,7 +552,7 @@ describe('RestClient', () => {
             '后端 云端沙箱 服务请求失败\n'
             + '请联系支持团队解决\n'
             + '请求: GET /admin/images\n'
-            + '错误详情: 后端 云端沙箱 管理服务请求超时 (已等待 15 秒，HTTP 状态码 504，仍未收到响应)，正在重试中...\n'
+            + '错误详情: 后端 云端沙箱 管理服务请求超时 (HTTP 状态码 504，仍未收到响应)，正在重试中...\n'
             + '服务仍在处理 (错误码: backend_timeout，HTTP 状态码 504)',
         );
     });

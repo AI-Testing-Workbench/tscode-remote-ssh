@@ -891,7 +891,7 @@ export class AdminPanel implements vscode.Disposable {
                     }
                     if (this.panel) {
                         void vscode.window.showInformationMessage(
-                            `云端沙箱 服务 "${serviceId}" 的${getContainerOperationName(action)}请求已等待 1 分钟，正在进行重试...`,
+                            `云端沙箱 服务 "${serviceId}" 的${getContainerOperationName(action)}请求超时，正在进行重试...`,
                         );
                     }
                     return true;

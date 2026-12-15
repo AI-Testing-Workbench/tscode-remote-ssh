@@ -627,7 +627,7 @@ export class RestClient {
                 throw new RestClientError(
                     'network',
                     REST_ERROR_CODES.TIMEOUT,
-                    formatTimeoutMessage(path, options.timeoutMs ?? this.timeoutMs),
+                    formatTimeoutMessage(path),
                     undefined,
                     error,
                     request,
@@ -662,7 +662,7 @@ export class RestClient {
                 throw new RestClientError(
                     'network',
                     REST_ERROR_CODES.TIMEOUT,
-                    formatTimeoutMessage(path, options.timeoutMs ?? this.timeoutMs, response.statusCode),
+                    formatTimeoutMessage(path, response.statusCode),
                     response.statusCode,
                     apiError,
                     request,
@@ -1023,7 +1023,7 @@ function isRequestTimeoutError(error: unknown): boolean {
         || message.includes('timedout');
 }
 
-function formatTimeoutMessage(path: string, timeoutMs: number, statusCode?: number): string {
+function formatTimeoutMessage(path: string, statusCode?: number): string {
     const operation = path === '/admin/images/upload'
         ? '上传镜像'
         : isContainerActionPath(path, '/start')
@@ -1037,23 +1037,14 @@ function formatTimeoutMessage(path: string, timeoutMs: number, statusCode?: numb
                         : isContainerActionPath(path, '/delete') || isContainerActionPath(path, '/permanent-delete')
                             ? '删除 云端沙箱 服务'
                             : '后端 云端沙箱 管理服务请求';
-    const duration = formatTimeoutDuration(timeoutMs);
     const responseDetail = statusCode
-        ? `，HTTP 状态码 ${statusCode}，仍未收到响应`
+        ? `HTTP 状态码 ${statusCode}，仍未收到响应`
         : '仍未收到响应';
-    return `${operation}超时 (已等待 ${duration}${responseDetail})，正在重试中...`;
+    return `${operation}超时 (${responseDetail})，正在重试中...`;
 }
 
 function isContainerActionPath(path: string, suffix: string): boolean {
     return path.includes('/containers/') && path.endsWith(suffix);
-}
-
-function formatTimeoutDuration(timeoutMs: number): string {
-    const seconds = Math.max(1, Math.round(timeoutMs / 1_000));
-    if (seconds % 60 === 0) {
-        return `${seconds / 60} 分钟`;
-    }
-    return `${seconds} 秒`;
 }
 
 function formatErrorMetadata(code: string | undefined, statusCode: number | undefined): string {
