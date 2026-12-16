@@ -1214,7 +1214,7 @@ describe('AdminPanel', () => {
         }));
         expect(operationRegistry.get('service-1')).toMatchObject({ action: 'stop', phase: 'reconciling' });
         expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
-            '云端沙箱 服务 "service-1" 的停止请求超时，正在确认服务状态...',
+            '云端沙箱 服务 "service-1" 的停止请求超时，正在进行重试...',
         );
         expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
             command: 'adminUpdate',
