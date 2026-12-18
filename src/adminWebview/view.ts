@@ -768,7 +768,7 @@ function renderContainerRow(container: AdminContainerResponse, processing: boole
     ].join(' ');
     return `<article class="${rowClasses}" data-patch-key="service:${escapeAttribute(container.service_id)}" data-search-text="${escapeAttribute(searchText)}" data-filter-status="${escapeAttribute(status)}" data-filter-type="${escapeAttribute(container.type ?? '')}" data-sort-service_id="${escapeAttribute(container.service_id)}" data-sort-status="${escapeAttribute(status)}" data-sort-user_id="${escapeAttribute(container.user_id)}" data-sort-created_at="${escapeAttribute(container.created_at)}">
         <div class="container-card-heading">
-            <div class="container-identity"><div class="resource-main"><div class="container-title"><strong>${escapeHtml(container.service_id)}</strong><span class="status-chip tag ${statusStyle}${transitioning ? ' status-transitioning' : ''}">${escapeHtml(containerStatusLabel(container.status, deleted, container.git_fin_status))}</span>${typeBadge}</div><span>镜像: ${escapeHtml(container.image)}</span><span class="physical-container-id">容器 ID: ${escapeHtml(container.container_id)}</span></div></div>
+            <div class="container-identity"><div class="resource-main"><div class="container-title"><strong>${escapeHtml(container.service_id)}</strong>${containerCopyButton(container, 'serviceId', '服务 ID', container.service_id)}<span class="status-chip tag ${statusStyle}${transitioning ? ' status-transitioning' : ''}">${escapeHtml(containerStatusLabel(container.status, deleted, container.git_fin_status))}</span>${typeBadge}</div><span class="container-copy-field"><span>镜像: ${escapeHtml(container.image)}</span>${containerCopyButton(container, 'image', '镜像名', container.image)}</span><span class="container-copy-field physical-container-id"><span>容器 ID: ${escapeHtml(container.container_id)}</span>${containerCopyButton(container, 'containerId', '容器 ID', container.container_id)}</span></div></div>
             <div class="container-heading-actions"><button class="small-button log-button" type="button" data-action="getContainerLog" data-service-id="${escapeAttribute(container.service_id)}">日志</button><button class="small-button artifact-button" type="button" data-action="openContainerArtifacts" data-service-id="${escapeAttribute(container.service_id)}"${artifactDisabled ? ' disabled' : ''}>产物</button><button class="small-button pvc-button" type="button" data-action="openContainerVolume" data-user-id="${escapeAttribute(container.user_id)}" data-service-id="${escapeAttribute(container.service_id)}">PVC</button><button class="small-button connect-button" type="button" data-action="connectContainer" data-service-id="${escapeAttribute(container.service_id)}"${connectDisabled ? ' disabled' : ''}>连接</button></div>
         </div>
         <div class="container-details">
@@ -799,6 +799,11 @@ function renderContainerRow(container: AdminContainerResponse, processing: boole
 
 function containerDetail(label: string, value: string, className = ''): string {
     return `<div class="detail-item${className ? ` ${className}` : ''}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`;
+}
+
+function containerCopyButton(container: AdminContainerResponse, field: 'serviceId' | 'image' | 'containerId', label: string, value: string): string {
+    const disabled = !value.trim();
+    return `<button class="small-button copy-value-button" type="button" data-action="copyContainerValue" data-service-id="${escapeAttribute(container.service_id)}" data-copy-field="${field}" aria-label="复制${label}" title="复制${label}"${disabled ? ' disabled' : ''}><svg class="icon copy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg><svg class="icon copied-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button>`;
 }
 
 function renderLogModal(): string {
@@ -1199,6 +1204,14 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 .container-identity .resource-main strong { font-size: 14px; }
 .container-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
 .container-title strong { min-width: 0; overflow-wrap: anywhere; }
+.container-copy-field { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.container-copy-field > span { min-width: 0; }
+.copy-value-button { display: grid; place-items: center; flex: 0 0 28px; width: 28px; height: 28px; min-height: 28px; padding: 0; border: 0; border-radius: 50%; color: var(--muted); background: transparent; }
+.copy-value-button:hover { border-color: transparent; color: var(--text); background: var(--surface-soft); }
+.copy-value-button .icon { width: 15px; height: 15px; }
+.copy-value-button .copied-icon, .copy-value-button.copy-complete .copy-icon { display: none; }
+.copy-value-button.copy-complete { color: var(--success); }
+.copy-value-button.copy-complete .copied-icon { display: block; }
 .log-button { flex: 0 0 auto; color: var(--primary-hover); }
 .connect-button { flex: 0 0 auto; }
 .container-details { display: grid; gap: 8px; }

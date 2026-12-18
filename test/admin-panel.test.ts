@@ -19,6 +19,7 @@ describe('AdminPanel', () => {
         vscode.window.showWarningMessage.mockReset();
         vscode.window.showErrorMessage.mockReset();
         vscode.window.showInformationMessage.mockReset();
+        vscode.env.clipboard.writeText.mockReset();
         vscode.env.openExternal.mockReset();
         vscode.env.openExternal.mockResolvedValue(true);
         vscode.commands.executeCommand.mockReset();
@@ -2951,6 +2952,63 @@ describe('AdminPanel', () => {
         });
     });
 
+    it('copies only the selected field from an authorized container record', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const userApi = createUserApi(true);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({
+            userApiFactory: vi.fn(() => userApi),
+            adminApiFactory: vi.fn(() => adminApi),
+        });
+
+        await adminPanel.open();
+        const fields = ['serviceId', 'image', 'containerId'];
+        for (const [index, copyField] of fields.entries()) {
+            await send(panel, {
+                command: 'copyContainerValue',
+                serviceId: 'service-1',
+                copyField,
+                value: 'untrusted-webview-value',
+                requestId: `copy-${index + 1}`,
+            });
+        }
+
+        expect(vscode.env.clipboard.writeText).toHaveBeenNthCalledWith(1, 'service-1');
+        expect(vscode.env.clipboard.writeText).toHaveBeenNthCalledWith(2, 'registry.test:5000/testagent/app:v1');
+        expect(vscode.env.clipboard.writeText).toHaveBeenNthCalledWith(3, 'container-1');
+        expect(userApi.checkAdmin).toHaveBeenCalledTimes(4);
+        expect(adminApi.listContainers).toHaveBeenCalledOnce();
+        expect(panel.webview.postMessage).toHaveBeenCalledWith({
+            command: 'containerValueCopied',
+            serviceId: 'service-1',
+            copyField: 'containerId',
+        });
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+    });
+
+    it('rechecks administrator access before copying container data', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const userApi = createUserApi(true);
+        vi.mocked(userApi.checkAdmin)
+            .mockResolvedValueOnce({ admin: true, limit: 'none' })
+            .mockResolvedValueOnce({ admin: false, limit: 'user' });
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({
+            userApiFactory: vi.fn(() => userApi),
+            adminApiFactory: vi.fn(() => adminApi),
+        });
+
+        await adminPanel.open();
+        await send(panel, { command: 'copyContainerValue', serviceId: 'service-1', copyField: 'serviceId' });
+
+        expect(userApi.checkAdmin).toHaveBeenCalledTimes(2);
+        expect(vscode.env.clipboard.writeText).not.toHaveBeenCalled();
+        expect(adminApi.listContainers).toHaveBeenCalledOnce();
+        expect(panel.webview.html).toContain('无权访问管理员页面');
+    });
+
     it('uses the same 码云 initialization runner for both container types', async () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
@@ -2995,6 +3053,33 @@ describe('AdminPanel', () => {
         expect(html).toContain('container-type-badge');
         expect(html).toContain('data-filter-type="autotest_cloud"');
         expect(html).toContain('自动化跑批');
+    });
+
+    it('renders icon-only copy controls next to each container identity value', () => {
+        const html = renderAdminPage({
+            status: 'ready',
+            activeTab: 'containers',
+            search: '',
+            images: [],
+            defaultImages: createDefaultImages(null, null),
+            containers: [sampleContainer()],
+            orphanContainerIds: [],
+            whitelistUsers: [],
+            adminUsers: [],
+        }, 'nonce', 'vscode-resource://test');
+
+        expect([...html.matchAll(/<button[^>]*data-action="copyContainerValue"/g)]).toHaveLength(3);
+        const copyButtons = ['serviceId', 'image', 'containerId'].map(field => getCopyButton(html, field));
+        for (const button of copyButtons) {
+            expect(button).toContain('<svg class="icon copy-icon"');
+            expect(button).toContain('<svg class="icon copied-icon"');
+            expect(button).not.toContain('>复制</button>');
+        }
+        expect(copyButtons[0]).toContain('aria-label="复制服务 ID"');
+        expect(copyButtons[1]).toContain('aria-label="复制镜像名"');
+        expect(copyButtons[2]).toContain('aria-label="复制容器 ID"');
+        expect(html).toContain('.copy-value-button.copy-complete .copied-icon { display: block; }');
+        expect(html).toContain('container-copy-field');
     });
 
     it('keeps the webview script valid and the page free of direct REST calls or theme controls', () => {
@@ -3149,6 +3234,10 @@ function sampleContainer() {
 
 function getContainerActionButton(html: string, action: string): string {
     return html.match(new RegExp(`<button[^>]*data-container-action="${action}"[^>]*>[^<]*</button>`))?.[0] ?? '';
+}
+
+function getCopyButton(html: string, field: string): string {
+    return html.match(new RegExp(`<button[^>]*data-copy-field="${field}"[^>]*>[\\s\\S]*?<\\/button>`))?.[0] ?? '';
 }
 
 function getConnectButton(html: string): string {

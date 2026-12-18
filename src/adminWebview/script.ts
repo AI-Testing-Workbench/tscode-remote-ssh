@@ -10,6 +10,7 @@ window.addEventListener('unhandledrejection', event => {
 });
 
 const tabKind = tab => tab === 'images' ? 'images' : tab === 'containers' ? 'containers' : tab === 'volume' ? 'volume' : tab === 'whitelist' ? 'whitelist' : tab === 'dataPivot' ? 'dataPivot' : 'adminUsers';
+const copyFieldLabels = { serviceId: '服务 ID', image: '镜像名', containerId: '容器 ID' };
 
 const getSavedState = () => {
     const saved = vscode.getState();
@@ -64,6 +65,7 @@ const getFocusStateKey = element => {
             element.getAttribute('data-user-id'),
             element.getAttribute('data-type'),
             element.getAttribute('data-tab'),
+            element.getAttribute('data-copy-field'),
         ].join(':');
         return 'action.' + action + ':' + identity;
     }
@@ -371,6 +373,7 @@ const getNodeKey = node => {
             node.getAttribute('data-user-id'),
             node.getAttribute('data-type'),
             node.getAttribute('data-tab'),
+            node.getAttribute('data-copy-field'),
         ].join(':');
     }
     if (node.id) return 'id:' + node.id;
@@ -607,6 +610,7 @@ const readButtonData = button => {
     if (button.dataset.userId) values.userId = button.dataset.userId;
     if (button.dataset.type) values.type = button.dataset.type;
     if (button.dataset.tab) values.tab = button.dataset.tab;
+    if (button.dataset.copyField) values.copyField = button.dataset.copyField;
     if (button.dataset.orphanContainerIds) values.orphanContainerIds = button.dataset.orphanContainerIds;
     return values;
 };
@@ -1110,6 +1114,14 @@ document.addEventListener('click', event => {
     const form = button.closest('[data-form]') || button.closest('.resource-row');
     if (action === 'setRenewSettings' && !validateRenewSettingsForm(form)) return;
     if (!startLoading(button)) return;
+    if (action === 'copyContainerValue') {
+        const copyLabel = copyFieldLabels[button.dataset.copyField];
+        button.classList.remove('copy-complete');
+        if (copyLabel) {
+            button.setAttribute('aria-label', '复制' + copyLabel);
+            button.setAttribute('title', '复制' + copyLabel);
+        }
+    }
     if (action === 'getContainerLog') {
         openContainerLog(button.getAttribute('data-service-id') || '');
     }
@@ -1217,6 +1229,19 @@ window.addEventListener('message', event => {
             button.disabled = false;
             button.removeAttribute('disabled');
         }
+    });
+});
+
+window.addEventListener('message', event => {
+    const message = event.data;
+    if (!message || typeof message !== 'object' || message.command !== 'containerValueCopied') return;
+    const copyLabel = copyFieldLabels[message.copyField];
+    if (!copyLabel || typeof message.serviceId !== 'string') return;
+    document.querySelectorAll('[data-action="copyContainerValue"]').forEach(button => {
+        if (button.dataset.serviceId !== message.serviceId || button.dataset.copyField !== message.copyField) return;
+        button.setAttribute('aria-label', '已复制' + copyLabel);
+        button.setAttribute('title', '已复制' + copyLabel);
+        button.classList.add('copy-complete');
     });
 });
 

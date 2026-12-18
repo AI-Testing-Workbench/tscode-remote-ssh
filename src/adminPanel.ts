@@ -366,6 +366,24 @@ export class AdminPanel implements vscode.Disposable {
             if (!adminApi || !this.isActive(panel, generation)) {
                 return;
             }
+            if (message.command === 'copyContainerValue') {
+                const serviceId = requireText(message.serviceId, '服务 ID 不能为空');
+                const copyField = requireOneOf(message.copyField, ['serviceId', 'image', 'containerId'] as const, '无效的复制字段');
+                const container = this.state.containers.find(item => item.service_id === serviceId);
+                if (!container) {
+                    throw new AdminPanelInputValidationError('未找到对应的容器记录，请刷新管理员页面后重试');
+                }
+                const value = copyField === 'serviceId'
+                    ? container.service_id
+                    : copyField === 'image'
+                        ? container.image
+                        : container.container_id;
+                await vscode.env.clipboard.writeText(value);
+                if (this.isActive(panel, generation)) {
+                    await panel.webview.postMessage({ command: 'containerValueCopied', serviceId, copyField });
+                }
+                return;
+            }
             if (message.command === 'getContainerLog') {
                 const serviceId = requireText(message.serviceId, '服务 ID 不能为空');
                 let log: string;
@@ -1722,6 +1740,7 @@ const ADMIN_ACTIONS = new Set([
     'toggleFailedContainerDeletion',
     'deleteOrphanContainers',
     'getContainerLog',
+    'copyContainerValue',
     'openContainerArtifacts',
     'openContainerVolume',
     'containerAction',

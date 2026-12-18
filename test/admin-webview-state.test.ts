@@ -1061,6 +1061,48 @@ describe('Admin Webview state', () => {
         expect(action.classList.contains('is-loading')).toBe(false);
     });
 
+    it('posts container copy requests and marks only the matching field as copied', () => {
+        const document = new FakeDocument();
+        const imageButton = new FakeElement('button', {
+            'data-action': 'copyContainerValue',
+            'data-service-id': 'service-1',
+            'data-copy-field': 'image',
+            title: '复制镜像名',
+        });
+        const otherButton = new FakeElement('button', {
+            'data-action': 'copyContainerValue',
+            'data-service-id': 'service-2',
+            'data-copy-field': 'image',
+            title: '复制镜像名',
+        });
+        document.appendChild(imageButton);
+        document.appendChild(otherButton);
+        const runtime = runScript(document, {});
+
+        document.dispatch('click', imageButton);
+
+        expect(runtime.messages).toContainEqual({
+            command: 'copyContainerValue',
+            serviceId: 'service-1',
+            copyField: 'image',
+            requestId: '1',
+        });
+        runtime.dispatchMessage({ command: 'containerValueCopied', serviceId: 'service-1', copyField: 'image' });
+        expect(imageButton.textContent).toBe('');
+        expect(imageButton.getAttribute('aria-label')).toBe('已复制镜像名');
+        expect(imageButton.getAttribute('title')).toBe('已复制镜像名');
+        expect(imageButton.classList.contains('copy-complete')).toBe(true);
+        expect(otherButton.textContent).toBe('');
+
+        runtime.dispatchMessage({ command: 'operationComplete', action: 'copyContainerValue', requestId: '1' });
+        expect(imageButton.classList.contains('is-loading')).toBe(false);
+
+        document.dispatch('click', imageButton);
+        expect(imageButton.getAttribute('aria-label')).toBe('复制镜像名');
+        expect(imageButton.getAttribute('title')).toBe('复制镜像名');
+        expect(imageButton.classList.contains('copy-complete')).toBe(false);
+    });
+
     it('rejects invalid renewal values in the Webview before posting and accepts positive safe integers', () => {
         for (const invalidValue of ['', 'abc', '0', '-1', '1.5', '9007199254740992']) {
             const form = createRenewSettingsDocument('24', invalidValue);
