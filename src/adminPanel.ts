@@ -905,7 +905,15 @@ export class AdminPanel implements vscode.Disposable {
 
         switch (action) {
             case 'expiration': {
-                const expirationRequest = toAddedExpirationRequest(message, container?.expires_at);
+                const addedHours = requireNonNegativeInteger(message.expirationHours ?? message.expiration_hours, '增加有效期');
+                if (!Number.isSafeInteger(addedHours)) {
+                    throw new AdminPanelInputValidationError('增加有效期超出安全整数范围');
+                }
+                const currentHours = addedHours === 0 ? 0 : (await adminApi.getContainer(serviceId)).expiration_hours;
+                if (!this.isActive(panel, generation)) {
+                    return false;
+                }
+                const expirationRequest = toAddedExpirationRequest(addedHours, currentHours);
                 await adminApi.setExpiration(serviceId, expirationRequest);
                 return true;
             }
@@ -2069,16 +2077,14 @@ function toExpirationRequest(message: Record<string, unknown>): ExpirationReques
     return { expiration_hours: requireNonNegativeInteger(message.expirationHours ?? message.expiration_hours, '有效期') };
 }
 
-function toAddedExpirationRequest(message: Record<string, unknown>, expiresAt: string | null | undefined, now = Date.now()): ExpirationRequest {
-    const addedHours = requireNonNegativeInteger(message.expirationHours ?? message.expiration_hours, '增加有效期');
+function toAddedExpirationRequest(addedHours: number, currentHours: number): ExpirationRequest {
     if (addedHours === 0) {
         return { expiration_hours: 0 };
     }
-    const expirationTimestamp = expiresAt ? Date.parse(expiresAt) : Number.NaN;
-    const remainingHours = Number.isFinite(expirationTimestamp)
-        ? Math.max(0, Math.ceil((expirationTimestamp - now) / (60 * 60 * 1000)))
-        : 0;
-    return { expiration_hours: remainingHours + addedHours };
+    if (!Number.isSafeInteger(currentHours) || currentHours < 0 || !Number.isSafeInteger(currentHours + addedHours)) {
+        throw new AdminPanelInputValidationError('当前有效期无效或续期后的有效期超出安全整数范围');
+    }
+    return { expiration_hours: currentHours + addedHours };
 }
 
 async function confirmAction(message: string, confirmLabel: string): Promise<boolean> {

@@ -1139,7 +1139,7 @@ describe('AdminPanel', () => {
         expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('服务 "service-1" 处于失败状态，不能重启', '复制');
     });
 
-    it('rounds remaining time up to hours before adding the requested expiration', async () => {
+    it('adds requested hours to the latest total expiration rather than the remaining time', async () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
         const adminApi = createAdminApi();
@@ -1147,12 +1147,14 @@ describe('AdminPanel', () => {
             ...sampleContainer(),
             expires_at: new Date(Date.now() + 26 * 60 * 60 * 1000 + 45 * 60 * 1000).toISOString(),
         }] });
+        vi.mocked(adminApi.getContainer).mockResolvedValue({ ...sampleContainer(), expiration_hours: 48 });
         const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
 
         await adminPanel.open();
-        await send(panel, { command: 'containerAction', serviceId: 'service-1', action: 'expiration', expirationHours: '3' });
+        await send(panel, { command: 'containerAction', serviceId: 'service-1', action: 'expiration', expirationHours: '24' });
 
-        expect(adminApi.setExpiration).toHaveBeenCalledWith('service-1', { expiration_hours: 30 });
+        expect(adminApi.getContainer).toHaveBeenCalledWith('service-1');
+        expect(adminApi.setExpiration).toHaveBeenCalledWith('service-1', { expiration_hours: 72 });
     });
 
     it('sets expiration to never when zero hours are added', async () => {
@@ -1169,9 +1171,10 @@ describe('AdminPanel', () => {
         await send(panel, { command: 'containerAction', serviceId: 'service-1', action: 'expiration', expirationHours: '0' });
 
         expect(adminApi.setExpiration).toHaveBeenCalledWith('service-1', { expiration_hours: 0 });
+        expect(adminApi.getContainer).not.toHaveBeenCalled();
     });
 
-    it('treats expired or missing expiration timestamps as zero remaining hours', async () => {
+    it('uses the total expiration even when the container has expired', async () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
         const adminApi = createAdminApi();
@@ -1184,7 +1187,21 @@ describe('AdminPanel', () => {
         await adminPanel.open();
         await send(panel, { command: 'containerAction', serviceId: 'service-1', action: 'expiration', expirationHours: '3' });
 
-        expect(adminApi.setExpiration).toHaveBeenCalledWith('service-1', { expiration_hours: 3 });
+        expect(adminApi.setExpiration).toHaveBeenCalledWith('service-1', { expiration_hours: 27 });
+    });
+
+    it('does not renew when the current total expiration is invalid', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        vi.mocked(adminApi.getContainer).mockResolvedValue({ ...sampleContainer(), expiration_hours: NaN });
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+
+        await adminPanel.open();
+        await send(panel, { command: 'containerAction', serviceId: 'service-1', action: 'expiration', expirationHours: '3' });
+
+        expect(adminApi.setExpiration).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('当前有效期无效'));
     });
 
     it('keeps a timed-out administrator lifecycle operation in reconciliation', async () => {
@@ -2500,7 +2517,7 @@ describe('AdminPanel', () => {
         });
         expect(adminApi.setContainerLimit).toHaveBeenCalledWith({ container_limit: 4, cpu: 2, memory: 4 });
         expect(adminApi.startContainer).toHaveBeenCalledWith('service-1');
-        expect(adminApi.setExpiration).toHaveBeenCalledWith('service-1', { expiration_hours: 3 });
+        expect(adminApi.setExpiration).toHaveBeenCalledWith('service-1', { expiration_hours: 27 });
         expect(adminApi.restoreContainer).toHaveBeenCalledWith('service-1', { expiration_hours: 5 });
         expect(adminApi.deleteContainer).toHaveBeenCalledWith('service-1');
         expect(adminApi.permanentDeleteContainer).toHaveBeenCalledWith('service-1');
