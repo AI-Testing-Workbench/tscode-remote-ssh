@@ -328,9 +328,11 @@ describe('SidebarViewProvider', () => {
             status: 'expired',
             expires_at: '2026-10-01T00:00:00Z',
             file_share_url: '',
+            gitee_user: 'expired-user',
+            gitee_repository: 'expired-repo',
         });
         const pending = fileContainer('file-pending', { status: 'pending', expires_at: '2099-11-20T00:00:00Z' });
-        const failed = fileContainer('file-failed', { status: 'failed' });
+        const failed = fileContainer('file-failed', { status: 'failed', gitee_user: '', gitee_repository: '' });
         const unknown = fileContainer('file-unknown', { status: 'unknown' });
         const running = fileContainer('file-running', {
             expires_at: new Date(Date.now() + 90 * 60_000).toISOString(),
@@ -416,8 +418,10 @@ describe('SidebarViewProvider', () => {
         const activeCard = view.webview.html.match(/<article class="container-card file-container-card" data-service-id="file-active"[\s\S]*?<\/article>/)?.[0] ?? '';
         const runningCard = view.webview.html.match(/<article class="container-card file-container-card" data-service-id="file-running"[\s\S]*?<\/article>/)?.[0] ?? '';
         const nearExpiryCard = view.webview.html.match(/<article class="container-card file-container-card" data-service-id="file-near-expiry"[\s\S]*?<\/article>/)?.[0] ?? '';
+        const expiredCard = view.webview.html.match(/<article class="container-card file-container-card" data-service-id="file-expired"[\s\S]*?<\/article>/)?.[0] ?? '';
         expect((activeCard.match(/<button\b/g) ?? [])).toHaveLength(2);
         expect(runningCard).not.toContain('class="expiration-status');
+        expect(expiredCard).toContain('title="expired-user/expired-repo">expired-user/expired-repo</strong>');
         expect(nearExpiryCard).toContain('class="expiration-status warning">此云端服务剩余有效时间不足 1 小时');
         expect(activeCard).toContain('class="file-container-main-row" role="row"');
         expect(activeCard).toContain('class="file-expiration-row" role="row"');
@@ -438,6 +442,43 @@ describe('SidebarViewProvider', () => {
         await flushMessages();
         expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('file-active');
         expect(vscode.window.showInformationMessage).not.toHaveBeenCalledWith('云端沙箱标识码已复制，请按需联系支持人员获取帮助');
+    });
+
+    it('falls back to Gitee names without suffixes when config names are unavailable', async () => {
+        const userApi = createUserApi(true);
+        userApi.getContainerFiles = vi.fn(async () => ({
+            containers: [
+                fileContainer('configured-name', { gitee_user: 'ignored-user', gitee_repository: 'ignored-repo' }),
+                fileContainer('configured-host', { gitee_user: 'ignored-user', gitee_repository: 'ignored-repo' }),
+                fileContainer('gitee-first', { gitee_user: ' alice ', gitee_repository: ' repo ' }),
+                fileContainer('gitee-duplicate', { gitee_user: 'alice', gitee_repository: 'repo' }),
+                fileContainer('gitee-expired', { status: 'expired', gitee_user: 'expired-user', gitee_repository: 'old-repo' }),
+                fileContainer('missing-user', { gitee_user: '  ', gitee_repository: 'repo' }),
+                fileContainer('missing-repository', { gitee_user: 'alice', gitee_repository: '' }),
+            ],
+        }));
+        const config = createConfig([
+            { ...configuredContainer('configured-name', 'ssh-name-host'), name: 'Configured Name' },
+            configuredContainer('configured-host', 'Configured Host'),
+        ]);
+        const view = createWebviewView();
+        const provider = createProvider({ userApi, config, view });
+
+        await provider.resolveWebviewView(view as never);
+        view.fireMessage({ command: 'toggleContainerFiles', requestId: 'files-open-name-fallback' });
+        await flushMessages();
+
+        const getCard = (serviceId: string): string => view.webview.html.match(
+            new RegExp(`<article class="container-card file-container-card" data-service-id="${serviceId}"[\\s\\S]*?<\\/article>`),
+        )?.[0] ?? '';
+        expect(getCard('configured-name')).toContain('title="Configured Name">Configured Name</strong>');
+        expect(getCard('configured-host')).toContain('title="Configured Host">Configured Host</strong>');
+        expect(getCard('gitee-first')).toContain('title="alice/repo">alice/repo</strong>');
+        expect(getCard('gitee-duplicate')).toContain('title="alice/repo">alice/repo</strong>');
+        expect(view.webview.html).not.toContain('alice/repo(1)');
+        expect(getCard('gitee-expired')).toContain('title="expired-user/old-repo">expired-user/old-repo</strong>');
+        expect(getCard('missing-user')).toContain('title="sandbox">sandbox</strong>');
+        expect(getCard('missing-repository')).toContain('title="sandbox">sandbox</strong>');
     });
 
     it('keeps the all-container page isolated from sync updates and returns through the same toolbar icon', async () => {

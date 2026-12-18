@@ -910,7 +910,8 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                 status: 'ready',
                 containers: response.containers.map(container => ({
                     ...container,
-                    displayName: displayNames.get(container.service_id) ?? 'sandbox',
+                    displayName: displayNames.get(container.service_id)
+                        ?? getContainerHostName(container.gitee_user, container.gitee_repository),
                 })),
             };
         } catch (error) {
