@@ -1646,13 +1646,36 @@ describe('AdminPanel', () => {
                 ...sampleContainer(),
                 status: 'stopped',
                 business_deleted: true,
+                created_at: '2026-09-03T00:00:00Z',
                 deleted_at: '2026-09-05T01:02:03Z',
+                renew_count: 3,
             }],
         }, 'nonce', 'vscode-resource://test');
         expect(deletedHtml).toContain('status-border-error deleted-row');
-        expect(deletedHtml).toContain('删除时间');
-        expect(deletedHtml).toContain('2026/09/05 09:02');
+        const deletedRowStart = deletedHtml.indexOf('data-patch-key="service:service-1"');
+        const deletedRow = deletedHtml.slice(deletedRowStart, deletedHtml.indexOf('</article>', deletedRowStart));
+        expect(deletedRow).toContain('<span>创建时间</span><strong>2026/09/03 08:00</strong>');
+        expect(deletedRow).not.toContain('启动时间');
+        expect(deletedRow).not.toContain('已续期');
+        expect(deletedRow).toContain('<span>删除时间</span><strong>2026/09/05 09:02</strong>');
         expect(deletedHtml).not.toContain('预计删除时间');
+
+        const missingCreatedAtHtml = renderAdminPage({
+            ...state,
+            containers: [{
+                ...sampleContainer(),
+                business_deleted: true,
+                created_at: '',
+                deleted_at: '2026-09-05T01:02:03Z',
+            }],
+        }, 'nonce', 'vscode-resource://test');
+        const missingCreatedAtRowStart = missingCreatedAtHtml.indexOf('data-patch-key="service:service-1"');
+        const missingCreatedAtRow = missingCreatedAtHtml.slice(
+            missingCreatedAtRowStart,
+            missingCreatedAtHtml.indexOf('</article>', missingCreatedAtRowStart),
+        );
+        expect(missingCreatedAtRow).toContain('<span>创建时间</span><strong>未知</strong>');
+
         expect(getContainerActionButton(deletedHtml, 'delete')).toBe('');
         expect(getContainerActionButton(deletedHtml, 'permanent-delete')).not.toMatch(/disabled>/);
         expect(getConnectButton(deletedHtml)).toMatch(/disabled>/);

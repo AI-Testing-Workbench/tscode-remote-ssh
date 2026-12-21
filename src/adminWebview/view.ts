@@ -791,6 +791,9 @@ function renderContainerRow(container: AdminContainerResponse, processing: boole
     const renewalCountLabel = Number.isSafeInteger(container.renew_count) && (container.renew_count ?? 0) > 0
         ? ` (已续期 ${container.renew_count} 次)`
         : '';
+    const primaryTime = deleted
+        ? { label: '创建时间', value: formatDateTime(container.created_at) || '未知' }
+        : { label: `启动时间${renewalCountLabel}`, value: formatDateTime(container.started_at) || '未启动' };
     const lifecycle = deleted
         ? { label: '删除时间', value: formatDateTime(container.deleted_at) || '未删除' }
         : { label: '删除时间 (计划)', value: container.expires_at ? formatDateTime(container.expires_at) : '永不过期' };
@@ -825,7 +828,7 @@ function renderContainerRow(container: AdminContainerResponse, processing: boole
                 ${containerDetail('授权使用通用码云账户', container.authorize_general_account ? '是' : '否')}
             </div>
             <div class="container-info-row">
-                ${containerDetail(`启动时间${renewalCountLabel}`, formatDateTime(container.started_at) || '未启动')}
+                ${containerDetail(primaryTime.label, primaryTime.value)}
                 ${containerDetail(lifecycle.label, lifecycle.value)}
             </div>
             <div class="container-info-row">
