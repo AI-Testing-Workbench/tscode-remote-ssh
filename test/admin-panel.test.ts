@@ -3049,6 +3049,8 @@ describe('AdminPanel', () => {
             adminUsers: [],
         }, 'nonce', 'vscode-resource://test');
 
+        expect(html).toContain('data-list-kind="containers" data-default-sort="created_at" data-default-sort-direction="desc"');
+        expect(html).toContain('<option value="created_at" selected>创建时间</option>');
         expect(html).toContain('data-type-filter');
         expect(html).toContain('container-type-badge');
         expect(html).toContain('data-filter-type="autotest_cloud"');

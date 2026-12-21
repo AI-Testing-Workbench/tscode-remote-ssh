@@ -332,9 +332,13 @@ const restoreListState = () => {
     if (statusSelect && typeof saved.statusFilter === 'string' && Array.from(statusSelect.options).some(option => option.value === saved.statusFilter)) statusSelect.value = saved.statusFilter;
     if (typeFilterSelect && typeof saved.typeFilter === 'string' && Array.from(typeFilterSelect.options).some(option => option.value === saved.typeFilter)) typeFilterSelect.value = saved.typeFilter;
     if (pageSizeSelect && typeof saved.pageSize === 'string' && Array.from(pageSizeSelect.options).some(option => option.value === saved.pageSize)) pageSizeSelect.value = saved.pageSize;
-    if (saved.sortDirection === 'desc') controls.setAttribute('data-sort-direction', 'desc');
+    const defaultDirection = controls.getAttribute('data-default-sort-direction') === 'desc' ? 'desc' : 'asc';
+    const sortDirection = saved.sortDirection === 'asc' || saved.sortDirection === 'desc'
+        ? saved.sortDirection
+        : defaultDirection;
+    controls.setAttribute('data-sort-direction', sortDirection);
     if (typeof saved.page === 'string') controls.setAttribute('data-page', saved.page);
-    updateSortToggle(controls, saved.sortDirection === 'desc' ? 'desc' : 'asc');
+    updateSortToggle(controls, sortDirection);
 };
 
 let nextRequestId = 0;
@@ -856,7 +860,7 @@ const applyListView = () => {
     const searchTokens = getSearchTokens(searchInput ? searchInput.value : '');
     const sortSelect = controls.querySelector('[data-sort-select]');
     const sortKey = sortSelect ? sortSelect.value : controls.getAttribute('data-default-sort');
-    const direction = controls.getAttribute('data-sort-direction') || 'asc';
+    const direction = controls.getAttribute('data-sort-direction') || controls.getAttribute('data-default-sort-direction') || 'asc';
     const statusSelect = controls.querySelector('[data-status-filter]');
     const statusFilter = statusSelect ? statusSelect.value : 'all';
     const typeFilterSelect = controls.querySelector('[data-type-filter]');

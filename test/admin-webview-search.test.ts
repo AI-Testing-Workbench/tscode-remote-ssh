@@ -51,6 +51,11 @@ class FakeElement {
     }
 
     public appendChild(child: FakeElement): FakeElement {
+        this.insertBefore(child, null);
+        return child;
+    }
+
+    public insertBefore(child: FakeElement, before: FakeElement | null): FakeElement {
         if (child.parent) {
             const index = child.parent.children.indexOf(child);
             if (index >= 0) {
@@ -58,7 +63,8 @@ class FakeElement {
             }
         }
         child.parent = this;
-        this.children.push(child);
+        const beforeIndex = before ? this.children.indexOf(before) : -1;
+        this.children.splice(beforeIndex < 0 ? this.children.length : beforeIndex, 0, child);
         return child;
     }
 
@@ -218,8 +224,8 @@ function createSearchDocument(): { document: FakeDocument; searchInput: FakeElem
     return { document, searchInput, rows, items, emptySearch, indicator };
 }
 
-function runSearchScript(document: FakeDocument): void {
-    let state: Record<string, unknown> = {};
+function runSearchScript(document: FakeDocument, initialState: Record<string, unknown> = {}): void {
+    let state = initialState;
     const window = { addEventListener: (): void => undefined };
     new Script(ADMIN_WEBVIEW_SCRIPT).runInNewContext({
         acquireVsCodeApi: () => ({
@@ -232,6 +238,47 @@ function runSearchScript(document: FakeDocument): void {
 }
 
 describe('Admin Webview search', () => {
+    it('defaults container sorting to creation time descending', () => {
+        const { document, rows, items } = createSearchDocument();
+        const controls = document.querySelector('[data-list-controls]');
+        const sortSelect = controls?.querySelector('[data-sort-select]');
+        const sortToggle = controls?.querySelector('[data-sort-toggle]');
+        controls?.setAttribute('data-default-sort', 'created_at');
+        controls?.setAttribute('data-default-sort-direction', 'desc');
+        sortSelect?.options.push({ value: 'created_at' });
+        if (sortSelect) {
+            sortSelect.value = 'created_at';
+        }
+        rows[0].setAttribute('data-sort-created_at', '2026-01-01T00:00:00Z');
+        rows[1].setAttribute('data-sort-created_at', '2026-12-01T00:00:00Z');
+
+        runSearchScript(document);
+
+        expect(items.children[0]).toBe(rows[1]);
+        expect(controls?.getAttribute('data-sort-direction')).toBe('desc');
+        expect(sortToggle?.querySelector('[data-sort-arrow]')?.textContent).toBe('↓');
+        expect(sortToggle?.querySelector('[data-sort-label]')?.textContent).toBe('降序');
+    });
+
+    it('keeps a saved container sort preference over the default', () => {
+        const { document, rows, items } = createSearchDocument();
+        const controls = document.querySelector('[data-list-controls]');
+        const sortSelect = controls?.querySelector('[data-sort-select]');
+        const sortToggle = controls?.querySelector('[data-sort-toggle]');
+        controls?.setAttribute('data-list-kind', 'containers');
+        controls?.setAttribute('data-default-sort', 'created_at');
+        controls?.setAttribute('data-default-sort-direction', 'desc');
+        sortSelect?.options.push({ value: 'created_at' });
+        rows[0].setAttribute('data-sort-created_at', '2026-01-01T00:00:00Z');
+        rows[1].setAttribute('data-sort-created_at', '2026-12-01T00:00:00Z');
+
+        runSearchScript(document, { lists: { containers: { sortKey: 'created_at', sortDirection: 'asc' } } });
+
+        expect(items.children[0]).toBe(rows[0]);
+        expect(controls?.getAttribute('data-sort-direction')).toBe('asc');
+        expect(sortToggle?.querySelector('[data-sort-label]')?.textContent).toBe('升序');
+    });
+
     it('filters the current list, resets pagination, and exposes the empty result state', () => {
         const { document, searchInput, rows, items, emptySearch, indicator } = createSearchDocument();
         runSearchScript(document);

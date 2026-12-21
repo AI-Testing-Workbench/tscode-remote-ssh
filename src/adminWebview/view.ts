@@ -703,14 +703,16 @@ function renderListControls(kind: 'images' | 'containers' | 'users', stateKey: s
         : kind === 'containers'
             ? [['service_id', '服务 ID'], ['user_id', '用户 ID'], ['status', '状态'], ['created_at', '创建时间']]
             : [['user_id', '用户 ID']];
+    const defaultSort = kind === 'containers' ? 'created_at' : options[0][0];
+    const defaultDirection = kind === 'containers' ? 'desc' : 'asc';
     const statusOptions = kind === 'images'
         ? [['default', '默认镜像']]
         : [['running', '运行中'], ['pending', '准备中'], ['stopped', '已停止'], ['failed', '已失败'], ['business_deleted', '业务删除'], ['unknown', '未知状态']];
-    const sortOptions = options.map(([value, label]) => ({ value, label }));
+    const sortOptions = options.map(([value, label]) => ({ value, label, selected: value === defaultSort }));
     const statusSelectOptions: SelectOption[] = [['all', '全部状态'], ...statusOptions].map(([value, label]) => ({ value, label }));
-    return `<div class="list-controls" data-list-controls data-list-kind="${stateKey}" data-default-sort="${options[0][0]}">
+    return `<div class="list-controls" data-list-controls data-list-kind="${stateKey}" data-default-sort="${defaultSort}" data-default-sort-direction="${defaultDirection}">
         <label class="control-inline"><span>排列依据</span>${renderStyledSelect('data-sort-select', sortOptions)}</label>
-        <div class="direction-control"><span>排序顺序</span><button class="small-button sort-toggle" type="button" data-sort-toggle><span data-sort-arrow aria-hidden="true">↑</span><span data-sort-label>升序</span></button></div>
+        <div class="direction-control"><span>排序顺序</span><button class="small-button sort-toggle" type="button" data-sort-toggle><span data-sort-arrow aria-hidden="true">${defaultDirection === 'desc' ? '↓' : '↑'}</span><span data-sort-label>${defaultDirection === 'desc' ? '降序' : '升序'}</span></button></div>
         ${kind === 'users' ? '' : `<label class="control-inline"><span>状态过滤</span>${renderStyledSelect('data-status-filter', statusSelectOptions)}</label>`}
         ${extraFilter}
         <label class="control-inline"><span>每页数目</span>${renderStyledSelect('data-page-size', [{ value: '10', label: '10' }, { value: '20', label: '20', selected: true }, { value: '50', label: '50' }])}</label>
