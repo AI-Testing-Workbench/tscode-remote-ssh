@@ -451,9 +451,15 @@ function renderContainersTab(
     limit?: ContainerLimitResponse,
 ): string {
     const processing = new Set(processingServiceIds);
-    const rows = containers.map(container => renderContainerRow(container, processing.has(container.service_id))).join('');
-    const empty = containers.length ? '' : '<p class="empty-message" data-empty-data>暂无容器数据</p>';
-    const emptySearch = containers.length ? '<p class="empty-message" data-empty-search hidden>没有匹配的容器</p>' : '';
+    const records = containers.map(container => renderContainerMetadata(container));
+    const initialRows = [...containers]
+        .sort((left, right) => right.created_at.localeCompare(left.created_at, undefined, { numeric: true }))
+        .slice(0, 20)
+        .map(container => renderContainerRecord(container, processing.has(container.service_id)));
+    const initialById = new Map(initialRows.map(record => [record.id, record.html]));
+    const rows = records.map(record => ({ ...record, ...(initialById.has(record.id) ? { html: initialById.get(record.id) } : {}) }));
+    const empty = '<p class="empty-message" data-empty-data>暂无容器数据</p>';
+    const emptySearch = '<p class="empty-message" data-empty-search hidden>没有匹配的容器</p>';
     return `<section class="tab-panel" data-tab-panel data-patch-key="tab-containers" aria-labelledby="containers-tab">
         <div class="section-heading"><h2 id="containers-tab">容器管理 <span class="count-badge tag">${containers.length} 个</span></h2></div>
         <details class="form-card collapsible-card" data-form="createContainer" open>
@@ -509,8 +515,44 @@ function renderContainersTab(
         </details>
         ${renderSearchBox('搜索容器...', search)}
         ${renderListControls('containers', 'containers', renderContainerTypeFilter())}
-        <div class="resource-list container-list" data-resource-list><div class="resource-items" data-resource-items>${rows}</div>${empty}${emptySearch}</div>
+        <script type="application/json" data-container-data>${JSON.stringify(rows).replace(/</g, '\\u003c')}</script>
+        <div class="resource-list container-list" data-resource-list><div class="resource-items" data-resource-items>${initialRows.map(record => record.html).join('')}</div>${empty}${emptySearch}</div>
     </section>`;
+}
+
+export function renderAdminChromeContent(state: AdminPanelState, selectors: string[]): string {
+    const smallSections = new Set(['.service-stats', '.people-stats', '[data-patch-key="renew-settings-card"]']);
+    if (selectors.some(selector => !smallSections.has(selector))) {
+        return renderAdminContent({ ...state, containers: [] });
+    }
+    const stats = selectors.includes('.service-stats') || selectors.includes('.people-stats')
+        ? renderStats(state.stats, state.limit, state.orphanContainerIds) : '';
+    const renew = selectors.includes('[data-patch-key="renew-settings-card"]') ? renderRenewSettingsForm(state.renewSettings) : '';
+    return `<main>${stats}${renew}</main>`;
+}
+
+export function renderContainerRecord(container: AdminContainerResponse, processing = false): ContainerRenderRecord {
+    return { ...renderContainerMetadata(container), html: renderContainerRow(container, processing) };
+}
+
+export function renderContainerMetadata(container: AdminContainerResponse): ContainerMetadataRecord {
+    const status = container.business_deleted ? 'business_deleted' : container.status.toLowerCase();
+    const searchText = [container.service_id, container.user_id, container.image, status, containerStatusLabel(container.status, container.business_deleted, container.git_fin_status), container.type ?? '', containerTypeLabel(container.type), container.gitee_user, container.gitee_repository, container.gitee_branch ?? '', container.gitee_url].join(' ');
+    return { id: container.service_id, searchText, status, type: container.type ?? '', service_id: container.service_id, user_id: container.user_id, created_at: container.created_at };
+}
+
+interface ContainerMetadataRecord {
+    id: string;
+    searchText: string;
+    status: string;
+    type: string;
+    service_id: string;
+    user_id: string;
+    created_at: string;
+}
+
+interface ContainerRenderRecord extends ContainerMetadataRecord {
+    html: string;
 }
 
 function renderContainerTypeOptions(): SelectOption[] {

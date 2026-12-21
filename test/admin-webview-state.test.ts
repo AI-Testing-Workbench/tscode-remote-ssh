@@ -1,5 +1,5 @@
 import { Script } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ADMIN_WEBVIEW_SCRIPT } from '../src/adminWebview/script';
 
 interface FakeOption {
@@ -742,6 +742,62 @@ describe('Admin Webview state', () => {
         expect(second.whitelistUserId.value).toBe('user-2');
         expect(second.renewalTime.value).toBe('48');
         expect(second.renewalMax.value).toBe('5');
+    });
+
+    it('saves only changed fields without scanning all container drafts on input and selection', () => {
+        const form = createFormDocument();
+        const runtime = runScript(form.document, { fields: { 'service.offscreen.expirationHours': '17' } });
+        const drafts = Array.from({ length: 1000 }, (_value, index) => {
+            const field = new FakeElement('input', {
+                'data-field': 'expirationHours',
+                'data-persist-key': `service.service-${index}.expirationHours`,
+                type: 'number',
+            });
+            form.document.appendChild(field);
+            return field;
+        });
+        const query = vi.spyOn(form.document, 'querySelectorAll');
+
+        form.userId.value = 'user-1';
+        form.document.dispatch('input', form.userId);
+        drafts[4].value = '24';
+        form.document.dispatch('input', drafts[4]);
+        drafts[8].value = '48';
+        form.document.dispatch('input', drafts[8]);
+        form.skipGit.checked = true;
+        form.document.dispatch('change', form.skipGit);
+        form.giteeModeNone.checked = false;
+        form.giteeModeParts.checked = true;
+        form.document.dispatch('change', form.giteeModeParts);
+        form.containerType.value = 'autotest_cloud';
+        form.document.dispatch('change', form.containerType);
+
+        expect(query.mock.calls.filter(([selector]) => selector === '[data-field]')).toHaveLength(0);
+        expect(runtime.getState()).toMatchObject({
+            fields: {
+                'create.user_id': 'user-1',
+                'service.offscreen.expirationHours': '17',
+                'service.service-4.expirationHours': '24',
+                'service.service-8.expirationHours': '48',
+                'create.skip_git': true,
+                'create.giteeMode': 'parts',
+                'create.type': 'autotest_cloud',
+            },
+        });
+
+        const restored = createFormDocument();
+        const restoredDraft = new FakeElement('input', {
+            'data-field': 'expirationHours',
+            'data-persist-key': 'service.service-4.expirationHours',
+            type: 'number',
+        });
+        restored.document.appendChild(restoredDraft);
+        runScript(restored.document, runtime.getState());
+        expect(restored.userId.value).toBe('user-1');
+        expect(restoredDraft.value).toBe('24');
+        expect(restored.skipGit.checked).toBe(true);
+        expect(restored.giteeModeParts.checked).toBe(true);
+        expect(restored.containerType.value).toBe('autotest_cloud');
     });
 
     it('enables repository fields only for Gitee binding modes', () => {

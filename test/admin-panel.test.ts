@@ -2307,6 +2307,143 @@ describe('AdminPanel', () => {
         expect(vi.mocked(adminApi.listContainers).mock.calls.length).toBe(requestsAfterTimer);
     });
 
+    it('sends only changed container records and changed overview data after refresh', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const first = { ...sampleContainer(), api_token: 'private-token' };
+        const second = { ...sampleContainer(), service_id: 'service-2', container_id: 'container-2' };
+        vi.mocked(adminApi.listContainers).mockResolvedValue({ containers: [first, second] });
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'containers' });
+        await send(panel, { command: 'ready' });
+        expect(panel.webview.html).not.toContain('private-token');
+        panel.webview.postMessage.mockClear();
+        vi.mocked(adminApi.listContainers).mockResolvedValue({ containers: [{ ...first, status: 'stopped' }, second] });
+        vi.mocked(adminApi.getState).mockResolvedValue({
+            container_count: 2,
+            whitelist_container_count: 1,
+            admin_container_count: 0,
+            whitelist_count: 1,
+            admin_count: 1,
+        });
+
+        await send(panel, { command: 'refresh' });
+        const messages = (panel.webview.postMessage.mock.calls as unknown as Array<[Record<string, unknown>]>).map(([message]) => message);
+        const patch = messages.find(message => message.command === 'containersPatch');
+        expect(patch).toMatchObject({ removed: [], order: ['service-1', 'service-2'] });
+        expect(patch?.upsert).toHaveLength(1);
+        expect(patch?.upsert).toEqual([expect.not.objectContaining({ html: expect.anything() })]);
+        expect(JSON.stringify(patch)).not.toContain('private-token');
+        expect(messages.find(message => message.command === 'adminChromeUpdate')).toMatchObject({
+            selectors: ['.service-stats', '.people-stats'],
+            html: expect.not.stringContaining('data-form="createContainer"'),
+        });
+        expect(messages.some(message => message.command === 'adminUpdate')).toBe(false);
+
+        panel.webview.postMessage.mockClear();
+        await send(panel, { command: 'refresh' });
+        expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ command: 'containersPatch' }));
+        expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ command: 'adminChromeUpdate' }));
+
+        panel.webview.postMessage.mockClear();
+        vi.mocked(adminApi.listContainers).mockResolvedValue({ containers: [] });
+        await send(panel, { command: 'refresh' });
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            command: 'containersPatch', upsert: [], removed: ['service-1', 'service-2'], order: [],
+        }));
+    });
+
+    it('renders only requested existing container cards without exposing tokens', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        vi.mocked(adminApi.listContainers).mockResolvedValue({
+            containers: [
+                { ...sampleContainer(), api_token: 'private-token' },
+                { ...sampleContainer(), service_id: 'service-2', container_id: 'container-2' },
+            ],
+        });
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'containers' });
+        await send(panel, { command: 'ready' });
+        panel.webview.postMessage.mockClear();
+
+        await send(panel, { command: 'containerCards', ids: ['service-1', 'missing'], requestId: 'page-1' });
+        const messages = (panel.webview.postMessage.mock.calls as unknown as Array<[Record<string, unknown>]>).map(([message]) => message);
+        expect(messages).toHaveLength(1);
+        expect(messages[0]).toMatchObject({ command: 'containerCards', requestId: 'page-1', records: [expect.objectContaining({ id: 'service-1' })] });
+        expect(JSON.stringify(messages)).not.toContain('private-token');
+        panel.webview.postMessage.mockClear();
+        await send(panel, { command: 'containerCards', ids: Array.from({ length: 51 }, () => 'service-1'), requestId: 'oversized' });
+        expect(panel.webview.postMessage).not.toHaveBeenCalled();
+    });
+
+    it('serves page card requests without waiting for a long-running administrator action', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        let finish: (() => void) | undefined;
+        vi.mocked(adminApi.startContainer).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'containers' });
+        await send(panel, { command: 'ready' });
+        panel.fireMessage({ command: 'containerAction', serviceId: 'service-1', action: 'start' });
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        panel.webview.postMessage.mockClear();
+
+        try {
+            await send(panel, { command: 'containerCards', ids: ['service-1'], requestId: 'during-action' });
+            expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+                command: 'containerCards', requestId: 'during-action', records: [expect.objectContaining({ id: 'service-1' })],
+            }));
+        } finally {
+            finish?.();
+            await flushMessages();
+        }
+    });
+
+    it('defers a pending container refresh while a select is open and sends the latest patch on close', async () => {
+        vi.useFakeTimers();
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({
+            getSettings: () => ({
+                backendApiUrl: 'https://api.example.test', userName: 'root', skipKnownHostsCheck: true,
+                historyLimit: 5, statusSyncInterval: 1, debug: false, disableClientValidation: true,
+            }),
+            adminApiFactory: vi.fn(() => adminApi),
+        });
+        await adminPanel.open();
+        panel.fireMessage({ command: 'selectTab', tab: 'containers' });
+        await vi.advanceTimersByTimeAsync(0);
+        panel.fireMessage({ command: 'ready' });
+        await vi.advanceTimersByTimeAsync(0);
+        panel.webview.postMessage.mockClear();
+
+        let resolveContainers: ((value: Awaited<ReturnType<AdminRestApi['listContainers']>>) => void) | undefined;
+        vi.mocked(adminApi.listContainers).mockImplementationOnce(() => new Promise(resolve => { resolveContainers = resolve; }));
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(resolveContainers).toBeDefined();
+        panel.fireMessage({ command: 'setSelectOpen', open: true });
+        await vi.advanceTimersByTimeAsync(0);
+        resolveContainers?.({ containers: [{ ...sampleContainer(), status: 'stopped' }] });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ command: 'containersPatch' }));
+
+        panel.fireMessage({ command: 'setSelectOpen', open: false });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            command: 'containersPatch',
+            upsert: [expect.objectContaining({ id: 'service-1' })],
+        }));
+    });
+
     it('pauses automatic administrator refresh while the volume page is open', async () => {
         vi.useFakeTimers();
         const panel = createWebviewPanel();

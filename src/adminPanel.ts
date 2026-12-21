@@ -38,7 +38,7 @@ import {
 import { getRemoteSettings, RemoteSettings } from './settings';
 import { UserIdProvider } from './user';
 import { parseGiteeRepositoryUrl as parseRepositoryUrl } from './giteeRepository';
-import { renderAdminContent, renderAdminPage } from './adminWebview/view';
+import { renderAdminChromeContent, renderAdminContent, renderAdminPage, renderContainerMetadata, renderContainerRecord } from './adminWebview/view';
 import { ADMIN_DEFAULT_IMAGE_GROUPS, containerTypeOf } from './adminWebview/containerTypes';
 import { showCopyableErrorMessage } from './copyableErrorMessage';
 import type { AdminDataPivotState, AdminDefaultImage, AdminPanelState, AdminTab, AdminVolumeState } from './adminWebview/types';
@@ -121,6 +121,8 @@ export class AdminPanel implements vscode.Disposable {
     private generation = 0;
     private webviewReady = false;
     private pendingAdminUpdate = false;
+    private renderedAdminState: AdminPanelState | undefined;
+    private webviewRevision = 0;
     private readonly activeRequestIds = new Set<string>();
     private readonly initializationControllers = new Set<AbortController>();
     private volumeSession: FileBrowserBridgeSession | undefined;
@@ -182,6 +184,10 @@ export class AdminPanel implements vscode.Disposable {
         this.setPanelHtml(panel);
 
         const messageSubscription = panel.webview.onDidReceiveMessage(message => {
+            if (isRecord(message) && message.command === 'containerCards') {
+                this.sendContainerCards(panel, generation, message);
+                return;
+            }
             this.enqueueMessage(panel, generation, message);
         });
         const disposeSubscription = panel.onDidDispose(() => {
@@ -216,6 +222,7 @@ export class AdminPanel implements vscode.Disposable {
         this.operationGeneration = undefined;
         this.webviewReady = false;
         this.pendingAdminUpdate = false;
+        this.renderedAdminState = undefined;
         this.activeRequestIds.clear();
         this.abortInitializations();
         this.messageQueue = Promise.resolve();
@@ -579,19 +586,78 @@ export class AdminPanel implements vscode.Disposable {
         if (!this.isActive(panel, generation)) {
             return;
         }
+        const next = this.getRenderedState();
+        const previous = this.renderedAdminState;
         this.pendingAdminUpdate = !this.webviewReady;
-        void panel.webview.postMessage({
-            command: 'adminUpdate',
-            html: renderAdminContent(this.getRenderedState()),
-        }).then(() => undefined, error => {
-            if (this.isActive(panel, generation)) {
-                console.error('管理员面板更新消息发送失败', error);
+        if (this.webviewReady && previous?.status === 'ready' && next.status === 'ready'
+            && previous.activeTab === 'containers' && next.activeTab === 'containers') {
+            const oldById = new Map(previous.containers.map(container => [container.service_id, container]));
+            const nextById = new Map(next.containers.map(container => [container.service_id, container]));
+            const oldProcessing = new Set(previous.processingServiceIds ?? []);
+            const processing = new Set(next.processingServiceIds ?? []);
+            const changed = next.containers.filter(container => {
+                const old = oldById.get(container.service_id);
+                return !old || JSON.stringify(old) !== JSON.stringify(container)
+                    || oldProcessing.has(container.service_id) !== processing.has(container.service_id);
+            });
+            const removed = previous.containers.filter(container => !nextById.has(container.service_id)).map(container => container.service_id);
+            const oldOrder = previous.containers.map(container => container.service_id);
+            const order = next.containers.map(container => container.service_id);
+            if (changed.length || removed.length || JSON.stringify(oldOrder) !== JSON.stringify(order)) {
+                this.sendAdminMessage(panel, generation, {
+                    command: 'containersPatch',
+                    upsert: changed.map(container => renderContainerMetadata(container)),
+                    removed,
+                    order,
+                });
             }
-            if (this.isActive(panel, generation)) {
+            const selectors = getChangedAdminChromeSelectors(previous, next);
+            if (selectors.length) {
+                this.sendAdminMessage(panel, generation, {
+                    command: 'adminChromeUpdate',
+                    html: renderAdminChromeContent(next, selectors),
+                    selectors,
+                });
+            }
+        } else {
+            this.sendAdminMessage(panel, generation, {
+                command: 'adminUpdate',
+                html: renderAdminContent(next),
+            });
+        }
+        this.renderedAdminState = this.webviewReady ? { ...next } : undefined;
+    }
+
+    private sendAdminMessage(panel: vscode.WebviewPanel, generation: number, message: object): void {
+        const revision = this.webviewRevision;
+        void panel.webview.postMessage(message).then(delivered => {
+            if (!delivered && this.isActive(panel, generation) && this.webviewRevision === revision) {
                 this.webviewReady = false;
                 this.pendingAdminUpdate = true;
+                this.renderedAdminState = undefined;
+            }
+        }, error => {
+            if (this.isActive(panel, generation) && this.webviewRevision === revision) {
+                console.error('管理员面板更新消息发送失败', error);
+                this.webviewReady = false;
+                this.pendingAdminUpdate = true;
+                this.renderedAdminState = undefined;
             }
         });
+    }
+
+    private sendContainerCards(panel: vscode.WebviewPanel, generation: number, message: Record<string, unknown>): void {
+        if (!this.isActive(panel, generation) || this.state.status !== 'ready' || this.state.activeTab !== 'containers'
+            || typeof message.requestId !== 'string' || !Array.isArray(message.ids) || message.ids.length > 50
+            || !message.ids.every(id => typeof id === 'string')) {
+            return;
+        }
+        const requested = new Set<string>(message.ids);
+        const state = this.getRenderedState();
+        const processing = new Set(state.processingServiceIds ?? []);
+        const records = state.containers.filter(container => requested.has(container.service_id))
+            .map(container => renderContainerRecord(container, processing.has(container.service_id)));
+        this.sendAdminMessage(panel, generation, { command: 'containerCards', requestId: message.requestId, records });
     }
 
     private flushPendingAdminUpdate(panel: vscode.WebviewPanel, generation: number): void {
@@ -1602,7 +1668,10 @@ export class AdminPanel implements vscode.Disposable {
         }
         this.webviewReady = false;
         this.pendingAdminUpdate = false;
-        panel.webview.html = renderAdminPage(this.getRenderedState(), createNonce(), panel.webview.cspSource);
+        this.webviewRevision++;
+        const rendered = this.getRenderedState();
+        panel.webview.html = renderAdminPage(rendered, createNonce(), panel.webview.cspSource);
+        this.renderedAdminState = { ...rendered };
     }
 
     private setLogOpen(panel: vscode.WebviewPanel, generation: number, open: boolean): void {
@@ -1696,6 +1765,7 @@ export class AdminPanel implements vscode.Disposable {
         this.operationGeneration = undefined;
         this.webviewReady = false;
         this.pendingAdminUpdate = false;
+        this.renderedAdminState = undefined;
         this.activeRequestIds.clear();
         this.abortInitializations();
         this.messageQueue = Promise.resolve();
@@ -2104,6 +2174,32 @@ function toAddedExpirationRequest(addedHours: number, currentHours: number): Exp
         throw new AdminPanelInputValidationError('当前有效期无效或续期后的有效期超出安全整数范围');
     }
     return { expiration_hours: currentHours + addedHours };
+}
+
+function getChangedAdminChromeSelectors(previous: AdminPanelState, next: AdminPanelState): string[] {
+    const changed = (left: unknown, right: unknown) => JSON.stringify(left) !== JSON.stringify(right);
+    const selectors = new Set<string>();
+    if (changed(previous.stats, next.stats)) {
+        selectors.add('.service-stats');
+        selectors.add('.people-stats');
+    }
+    if (changed(previous.orphanContainerIds, next.orphanContainerIds)) {
+        selectors.add('.service-stats');
+    }
+    if (changed(previous.limit, next.limit)) {
+        selectors.add('[data-patch-key="page-header"]');
+        selectors.add('.service-stats');
+        selectors.add('[data-patch-key="limit-card"]');
+        selectors.add('[data-form="createContainer"]');
+    }
+    if (changed(previous.images, next.images) || changed(previous.defaultImages, next.defaultImages)) {
+        selectors.add('[data-patch-key="default-images"]');
+        selectors.add('[data-form="createContainer"]');
+    }
+    if (changed(previous.renewSettings, next.renewSettings)) {
+        selectors.add('[data-patch-key="renew-settings-card"]');
+    }
+    return [...selectors];
 }
 
 async function confirmAction(message: string, confirmLabel: string): Promise<boolean> {

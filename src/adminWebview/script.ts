@@ -153,14 +153,15 @@ const restoreCollapsibleState = () => {
     });
 };
 
-const saveFormState = changedField => {
+const saveFormState = (changedField, markEdited = true) => {
     const saved = getSavedState();
     const previousFields = saved.fields && typeof saved.fields === 'object' ? saved.fields : {};
     const fields = { ...previousFields };
     const editedFields = saved.editedFields && typeof saved.editedFields === 'object' ? { ...saved.editedFields } : {};
     const changedKey = changedField ? getFieldStateKey(changedField) : '';
-    if (changedKey && changedField.getAttribute('data-default-value') !== null) editedFields[changedKey] = true;
-    document.querySelectorAll('[data-field]').forEach(field => {
+    if (changedKey && markEdited && changedField.getAttribute('data-default-value') !== null) editedFields[changedKey] = true;
+    const fieldsToSave = changedField ? [changedField] : document.querySelectorAll('[data-field]');
+    fieldsToSave.forEach(field => {
         const key = getFieldStateKey(field);
         if (!key) return;
         if (field.getAttribute('data-default-value') !== null && editedFields[key] !== true) {
@@ -193,13 +194,13 @@ const ensureSelectValue = (field, value) => {
     field.appendChild(option);
 };
 
-const restoreFormState = () => {
+const restoreFormState = (root = document) => {
     const saved = getSavedState();
     const fields = saved.fields && typeof saved.fields === 'object' ? saved.fields : {};
     const editedFields = saved.editedFields && typeof saved.editedFields === 'object' ? { ...saved.editedFields } : {};
     const nextFields = { ...fields };
     let stateChanged = false;
-    document.querySelectorAll('[data-field]').forEach(field => {
+    root.querySelectorAll('[data-field]').forEach(field => {
         const key = getFieldStateKey(field);
         if (!key) return;
         const hasSavedValue = Object.prototype.hasOwnProperty.call(fields, key);
@@ -283,6 +284,66 @@ const getListContext = () => {
         controls: panel.querySelector('[data-list-controls]'),
         searchInput: panel.querySelector('[data-search-input]'),
     };
+};
+
+let containerRecords = [];
+let containerDataLoaded = false;
+let containerDataRevision = 0;
+let pendingContainerCards;
+let failedContainerCardKey = '';
+let nextContainerCardRequestId = 0;
+let containerSortCache;
+let listSearchComposing = false;
+const renderedContainerCards = new WeakMap();
+const readContainerRecords = () => {
+    const source = document.querySelector('[data-container-data]');
+    pendingContainerCards = undefined;
+    if (!source) {
+        containerRecords = [];
+        containerDataLoaded = false;
+        return;
+    }
+    containerDataLoaded = true;
+    containerDataRevision += 1;
+    failedContainerCardKey = '';
+    try {
+        const parsed = JSON.parse(source.textContent || '[]');
+        if (Array.isArray(parsed)) containerRecords = parsed.filter(item => item && typeof item.id === 'string');
+        const htmlById = new Map(containerRecords.map(record => ['service:' + record.id, record.html]));
+        document.querySelector('[data-resource-items]')?.querySelectorAll('[data-patch-key]').forEach(card => {
+            const html = htmlById.get(card.getAttribute('data-patch-key'));
+            if (typeof html === 'string') renderedContainerCards.set(card, html);
+        });
+    } catch {
+        containerRecords = [];
+    }
+};
+
+const createContainerCard = record => {
+    if (typeof record.html !== 'string') return undefined;
+    const template = document.createElement('template');
+    template.innerHTML = record.html;
+    return template.content?.firstElementChild;
+};
+
+const requestContainerCards = (ids, viewKey) => {
+    if (!ids.length || pendingContainerCards || failedContainerCardKey === containerDataRevision + ':' + viewKey) return;
+    const requestId = String(++nextContainerCardRequestId);
+    const requestedIds = ids.slice(0, 50);
+    pendingContainerCards = { requestId, viewKey, revision: containerDataRevision, ids: requestedIds };
+    vscode.postMessage({ command: 'containerCards', ids: requestedIds, requestId });
+};
+
+const getSortedContainerRecords = (sortKey, direction) => {
+    if (containerSortCache?.revision === containerDataRevision && containerSortCache.key === sortKey && containerSortCache.direction === direction) {
+        return containerSortCache.rows;
+    }
+    const rows = [...containerRecords].sort((a, b) => {
+        const result = String(a[sortKey] ?? '').localeCompare(String(b[sortKey] ?? ''), undefined, { numeric: true, sensitivity: 'base' });
+        return direction === 'desc' ? -result : result;
+    });
+    containerSortCache = { revision: containerDataRevision, key: sortKey, direction, rows };
+    return rows;
 };
 
 const getSavedListState = kind => {
@@ -547,6 +608,7 @@ const applyAdminUpdate = html => {
     restoreListState();
     restoreDataPivotSelection();
     syncCustomSelects();
+    readContainerRecords();
     applyListView();
     setupVolumeFrame();
     restorePageState(pageState);
@@ -853,8 +915,70 @@ const closeCustomSelects = except => {
 
 const applyListView = () => {
     const { list, items, controls, searchInput } = getListContext();
-    if (!list || !items || !controls) return;
+    if (!list || !items || !controls || listSearchComposing) return;
 
+    const isContainerList = controls.getAttribute('data-list-kind') === 'containers';
+    if (isContainerList && containerDataLoaded) {
+        const rows = containerRecords;
+        controls.hidden = rows.length === 0;
+        const totalCount = list.closest('[data-tab-panel]')?.querySelector('.section-heading .count-badge');
+        if (totalCount) totalCount.textContent = rows.length + ' 个';
+        const searchTokens = getSearchTokens(searchInput ? searchInput.value : '');
+        const sortSelect = controls.querySelector('[data-sort-select]');
+        const sortKey = sortSelect ? sortSelect.value : controls.getAttribute('data-default-sort');
+        const direction = controls.getAttribute('data-sort-direction') || controls.getAttribute('data-default-sort-direction') || 'asc';
+        const statusFilter = controls.querySelector('[data-status-filter]')?.value || 'all';
+        const typeFilter = controls.querySelector('[data-type-filter]')?.value || 'all';
+        const pageSizeSelect = controls.querySelector('[data-page-size]');
+        const pageSize = Math.max(1, Number(pageSizeSelect?.value) || 20);
+        const matching = getSortedContainerRecords(sortKey, direction).filter(row => {
+            const text = normalizeSearch(row.searchText);
+            return searchTokens.every(token => text.includes(token)) && (statusFilter === 'all' || row.status === statusFilter) && (typeFilter === 'all' || row.type === typeFilter);
+        });
+        const pageCount = Math.max(1, Math.ceil(matching.length / pageSize));
+        const page = Math.min(Math.max(1, Number(controls.getAttribute('data-page') || '1')), pageCount);
+        controls.setAttribute('data-page', String(page));
+        const visible = matching.slice((page - 1) * pageSize, page * pageSize);
+        const viewKey = JSON.stringify({ ids: visible.map(record => record.id), page, pageSize, searchTokens, statusFilter, typeFilter, sortKey, direction });
+        const missing = visible.filter(record => typeof record.html !== 'string').map(record => record.id);
+        requestContainerCards(missing, viewKey);
+        saveFormState();
+        const existing = new Map(Array.from(items.children || []).map(card => [card.getAttribute('data-patch-key'), card]));
+        const cards = visible.map(record => {
+            const key = 'service:' + record.id;
+            const current = existing.get(key);
+            if (current && (typeof record.html !== 'string' || renderedContainerCards.get(current) === record.html)) return current;
+            const next = createContainerCard(record);
+            if (current && next) {
+                const pageState = current.contains?.(document.activeElement) ? capturePageState() : undefined;
+                const card = morphNode(current, next);
+                renderedContainerCards.set(card, record.html);
+                if (pageState) restorePageState(pageState);
+                return card;
+            }
+            if (next) {
+                renderedContainerCards.set(next, record.html);
+                restoreFormState(next);
+            }
+            return next;
+        }).filter(Boolean);
+        cards.forEach((card, index) => {
+            if (items.children[index] !== card) items.insertBefore(card, items.children[index] || null);
+        });
+        Array.from(items.children || []).forEach(card => { if (!cards.includes(card)) items.removeChild(card); });
+        items.hidden = matching.length === 0;
+        const emptyData = list.querySelector('[data-empty-data]');
+        if (emptyData) emptyData.hidden = rows.length !== 0;
+        const emptySearch = list.querySelector('[data-empty-search]');
+        if (emptySearch) emptySearch.hidden = matching.length !== 0;
+        const indicator = controls.querySelector('[data-page-indicator]');
+        if (indicator) indicator.textContent = '第 ' + page + '/' + pageCount + ' 页 · 共' + matching.length + ' 个条目';
+        const previous = controls.querySelector('[data-page-action="previous"]');
+        const next = controls.querySelector('[data-page-action="next"]');
+        if (previous) previous.disabled = page <= 1;
+        if (next) next.disabled = page >= pageCount;
+        return;
+    }
     const rows = Array.from(items.querySelectorAll('.searchable'));
     controls.hidden = rows.length === 0;
     const searchTokens = getSearchTokens(searchInput ? searchInput.value : '');
@@ -983,7 +1107,7 @@ const updateDefaultImageSelection = () => {
     if (!hasOverride) {
         imageField.setAttribute('data-default-value', selectionRef);
         imageField.value = selectionRef;
-        saveFormState();
+        saveFormState(imageField, false);
     }
     if (hint) {
         hint.textContent = '';
@@ -1146,12 +1270,30 @@ document.addEventListener('input', event => {
     }
     const input = target && target.matches && target.matches('[data-search-input]') ? target : null;
     if (input) {
+        if (event.isComposing) {
+            listSearchComposing = true;
+            return;
+        }
         const { controls } = getListContext();
         controls?.setAttribute('data-page', '1');
         applyListView();
         saveListState();
         saveFocusState();
     }
+});
+
+document.addEventListener('compositionstart', event => {
+    if (event.target?.matches?.('[data-search-input]')) listSearchComposing = true;
+});
+
+document.addEventListener('compositionend', event => {
+    const input = event.target;
+    if (!input?.matches?.('[data-search-input]')) return;
+    listSearchComposing = false;
+    const { controls } = getListContext();
+    controls?.setAttribute('data-page', '1');
+    applyListView();
+    saveListState();
 });
 
 document.addEventListener('change', event => {
@@ -1201,8 +1343,91 @@ document.addEventListener('toggle', event => {
 
 window.addEventListener('message', event => {
     const message = event.data;
-    if (!message || typeof message !== 'object' || message.command !== 'adminUpdate') return;
-    applyAdminUpdate(message.html);
+    if (!message || typeof message !== 'object') return;
+    if (message.command === 'adminUpdate') {
+        applyAdminUpdate(message.html);
+    } else if (message.command === 'containersPatch' && Array.isArray(message.upsert) && Array.isArray(message.removed) && Array.isArray(message.order)) {
+        const records = new Map(containerRecords.map(record => [record.id, record]));
+        message.removed.forEach(id => records.delete(id));
+        message.upsert.forEach(record => {
+            if (record && typeof record.id === 'string') records.set(record.id, record);
+        });
+        containerRecords = message.order.map(id => records.get(id)).filter(Boolean);
+        containerDataRevision += 1;
+        failedContainerCardKey = '';
+        containerDataLoaded = true;
+        applyListView();
+    } else if (message.command === 'containerCards' && typeof message.requestId === 'string' && Array.isArray(message.records)) {
+        if (!pendingContainerCards || pendingContainerCards.requestId !== message.requestId) return;
+        const pending = pendingContainerCards;
+        pendingContainerCards = undefined;
+        const current = getListContext();
+        const keyParts = (() => {
+            if (!current.controls) return '';
+            const page = Number(current.controls.getAttribute('data-page') || '1');
+            const pageSize = Number(current.controls.querySelector('[data-page-size]')?.value || '20');
+            const sortKey = current.controls.querySelector('[data-sort-select]')?.value || current.controls.getAttribute('data-default-sort');
+            const direction = current.controls.getAttribute('data-sort-direction') || current.controls.getAttribute('data-default-sort-direction') || 'asc';
+            const statusFilter = current.controls.querySelector('[data-status-filter]')?.value || 'all';
+            const typeFilter = current.controls.querySelector('[data-type-filter]')?.value || 'all';
+            const searchTokens = getSearchTokens(current.searchInput?.value || '');
+            const matching = getSortedContainerRecords(sortKey, direction).filter(record => searchTokens.every(token => normalizeSearch(record.searchText).includes(token))
+                && (statusFilter === 'all' || record.status === statusFilter) && (typeFilter === 'all' || record.type === typeFilter));
+            const count = Math.max(1, Math.ceil(matching.length / pageSize));
+            const safePage = Math.min(Math.max(1, page), count);
+            const ids = matching.slice((safePage - 1) * pageSize, safePage * pageSize).map(record => record.id);
+            return JSON.stringify({ ids, page: safePage, pageSize, searchTokens, statusFilter, typeFilter, sortKey, direction });
+        })();
+        if (pending.revision !== containerDataRevision || pending.viewKey !== keyParts) {
+            applyListView();
+            return;
+        }
+        const byId = new Map(containerRecords.map(record => [record.id, record]));
+        message.records.forEach(record => {
+            if (!record || typeof record.id !== 'string' || typeof record.html !== 'string') return;
+            const metadata = byId.get(record.id);
+            if (metadata) metadata.html = record.html;
+        });
+        if (pending.viewKey && message.records.length === 0) failedContainerCardKey = containerDataRevision + ':' + pending.viewKey;
+        else if (pending.viewKey && pending.ids.some(id => {
+            const record = byId.get(id);
+            return !record || typeof record.html !== 'string';
+        })) failedContainerCardKey = containerDataRevision + ':' + pending.viewKey;
+        applyListView();
+    } else if (message.command === 'adminChromeUpdate') {
+        const nextRoot = parseAdminContent(message.html);
+        const currentRoot = document.body?.firstElementChild;
+        if (!nextRoot || !currentRoot) return;
+        const available = ['[data-patch-key="page-header"]', '.service-stats', '.people-stats', '[data-patch-key="default-images"]', '[data-patch-key="limit-card"]', '[data-patch-key="renew-settings-card"]', '[data-form="createContainer"]'];
+        const selectors = Array.isArray(message.selectors) ? available.filter(selector => message.selectors.includes(selector)) : available;
+        const changesForm = selectors.some(selector => selector === '[data-form="createContainer"]' || selector === '[data-patch-key="limit-card"]' || selector === '[data-patch-key="renew-settings-card"]');
+        const pageState = changesForm ? capturePageState() : undefined;
+        selectors.forEach(selector => {
+            const current = currentRoot.querySelector(selector);
+            const next = nextRoot.querySelector(selector);
+            if (current && next) morphNode(current, next);
+        });
+        if (changesForm) {
+            restoreFormState();
+        }
+        if (selectors.includes('[data-form="createContainer"]')) {
+            restoreCollapsibleState();
+            updateGiteeMode();
+            updateAutomationTaskFields();
+            updateDefaultImageSelection();
+            syncCustomSelects();
+        }
+        if (pageState) restorePageState(pageState);
+    } else if (message.command === 'containersData' && Array.isArray(message.containers)) {
+        const encoded = JSON.stringify(message.containers);
+        const source = document.querySelector('[data-container-data]');
+        if (source) source.textContent = encoded;
+        containerRecords = message.containers.filter(item => item && typeof item.id === 'string');
+        containerDataRevision += 1;
+        failedContainerCardKey = '';
+        containerDataLoaded = true;
+        applyListView();
+    } else return;
 });
 
 window.addEventListener('message', event => {
@@ -1274,6 +1499,7 @@ updateGiteeMode();
 updateAutomationTaskFields();
 updateDefaultImageSelection();
 restoreListState();
+readContainerRecords();
 restoreDataPivotSelection();
 syncCustomSelects();
 applyListView();

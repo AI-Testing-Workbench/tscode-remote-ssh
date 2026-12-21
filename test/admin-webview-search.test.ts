@@ -1,12 +1,14 @@
 import { Script } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { ADMIN_WEBVIEW_SCRIPT } from '../src/adminWebview/script';
+import { renderAdminContent, renderContainerMetadata } from '../src/adminWebview/view';
+import type { AdminPanelState } from '../src/adminWebview/types';
 
 interface FakeOption {
     value: string;
 }
 
-type EventListener = (event: { target: FakeElement }) => void;
+type EventListener = (event: { target: FakeElement; isComposing?: boolean }) => void;
 
 class FakeClassList {
     private readonly values = new Set<string>();
@@ -65,6 +67,15 @@ class FakeElement {
         child.parent = this;
         const beforeIndex = before ? this.children.indexOf(before) : -1;
         this.children.splice(beforeIndex < 0 ? this.children.length : beforeIndex, 0, child);
+        return child;
+    }
+
+    public removeChild(child: FakeElement): FakeElement {
+        const index = this.children.indexOf(child);
+        if (index >= 0) {
+            this.children.splice(index, 1);
+        }
+        child.parent = undefined;
         return child;
     }
 
@@ -153,6 +164,7 @@ class FakeElement {
 
 class FakeDocument extends FakeElement {
     private readonly listeners = new Map<string, EventListener[]>();
+    public readonly parsedTemplates: string[] = [];
 
     public constructor() {
         super('#document');
@@ -164,8 +176,30 @@ class FakeDocument extends FakeElement {
         this.listeners.set(type, listeners);
     }
 
-    public dispatch(type: string, target: FakeElement): void {
-        this.listeners.get(type)?.forEach(listener => listener({ target }));
+    public dispatch(type: string, target: FakeElement, options: { isComposing?: boolean } = {}): void {
+        this.listeners.get(type)?.forEach(listener => listener({ target, ...options }));
+    }
+
+    public createElement(tag: string): { innerHTML: string; content: { firstElementChild: FakeElement | null } } {
+        if (tag !== 'template') {
+            throw new Error(`Unexpected element: ${tag}`);
+        }
+        const content: { firstElementChild: FakeElement | null } = { firstElementChild: null };
+        const parsedTemplates = this.parsedTemplates;
+        return {
+            get innerHTML() { return ''; },
+            set innerHTML(html: string) {
+                parsedTemplates.push(html);
+                const id = /data-patch-key="service:([^"]+)"/.exec(html)?.[1];
+                if (!id) {
+                    return;
+                }
+                const card = new FakeElement('article', { 'data-patch-key': `service:${id}` });
+                card.appendChild(new FakeElement('input', { 'data-field': 'expirationHours', 'data-persist-key': `service.${id}.expirationHours`, type: 'number' }));
+                content.firstElementChild = card;
+            },
+            content,
+        };
     }
 }
 
@@ -224,20 +258,216 @@ function createSearchDocument(): { document: FakeDocument; searchInput: FakeElem
     return { document, searchInput, rows, items, emptySearch, indicator };
 }
 
-function runSearchScript(document: FakeDocument, initialState: Record<string, unknown> = {}): void {
+function runSearchScript(document: FakeDocument, initialState: Record<string, unknown> = {}): { messages: unknown[]; dispatchMessage: (data: unknown) => void } {
     let state = initialState;
-    const window = { addEventListener: (): void => undefined };
+    const messages: unknown[] = [];
+    const windowListeners: Array<(event: { data: unknown }) => void> = [];
+    const window = { addEventListener: (type: string, listener: (event: { data: unknown }) => void): void => {
+        if (type === 'message') {
+            windowListeners.push(listener);
+        }
+    } };
     new Script(ADMIN_WEBVIEW_SCRIPT).runInNewContext({
         acquireVsCodeApi: () => ({
             getState: () => state,
             setState: (next: Record<string, unknown>) => { state = next; },
+            postMessage: (message: unknown) => { messages.push(message); },
         }),
         document,
         window,
     });
+    return { messages, dispatchMessage: data => windowListeners.forEach(listener => listener({ data })) };
 }
 
 describe('Admin Webview search', () => {
+    it('keeps 1,200 container cards out of the initial live DOM and embeds searchable data', () => {
+        const containers = Array.from({ length: 1_200 }, (_value, index) => ({
+            service_id: `service-${index}`, user_id: `user-${index % 31}`, image: `image-${index % 7}`,
+            status: index % 2 ? 'running' : 'failed', created_at: `2026-12-${String(index % 28 + 1).padStart(2, '0')}T00:00:00Z`,
+            container_id: `container-${index}`, endpoint: '', file_share_url: '', type: 'testagent_cloud',
+            business_deleted: false, gitee_user: '', gitee_repository: '', gitee_url: '', gitee_branch: '',
+            authorize_general_account: false, started_at: '', expires_at: '', deleted_at: '', renew_count: 0,
+            cpu_usage: 0, memory_usage: 0, git_fin_status: '',
+        }));
+        const html = renderAdminContent({
+            status: 'ready', activeTab: 'containers', search: '', images: [], defaultImages: [], containers,
+            orphanContainerIds: [], whitelistUsers: [], adminUsers: [], processingServiceIds: [],
+        } as unknown as AdminPanelState);
+        const data = html.match(/<script type="application\/json" data-container-data>(.*?)<\/script>/s)?.[1];
+
+        expect(data).toBeDefined();
+        const records = JSON.parse(data ?? '[]') as Array<Record<string, unknown>>;
+        expect(records).toHaveLength(1_200);
+        expect(records.filter(record => typeof record.html === 'string')).toHaveLength(20);
+        expect((html.match(/class="resource-row container-row/g) ?? [])).toHaveLength(20);
+        expect(records[0]).toMatchObject({ id: expect.any(String), searchText: expect.any(String), status: expect.any(String), type: expect.any(String) });
+        expect(records[100]).not.toHaveProperty('html');
+        expect(JSON.stringify(records)).not.toContain('api_token');
+        expect(html).toContain('data-page-size');
+        expect(html).toContain('data-page-indicator');
+        expect(html).toContain('service-1199');
+    });
+
+    it('exposes only whitelisted metadata for container search and sorting', () => {
+        const metadata = renderContainerMetadata({
+            service_id: 'svc-1', user_id: 'user-7', image: 'registry/team/image:v1', status: 'Running',
+            created_at: '2026-12-20T10:00:00Z', container_id: 'physical-1', endpoint: '', file_share_url: '',
+            type: 'testagent_cloud', business_deleted: false, gitee_user: '', gitee_repository: '', gitee_url: '',
+            api_token: 'must-not-cross-webview',
+        } as never);
+
+        expect(metadata).toEqual({
+            id: 'svc-1', service_id: 'svc-1', user_id: 'user-7', created_at: '2026-12-20T10:00:00Z',
+            searchText: expect.stringContaining('registry/team/image:v1'), status: 'running', type: 'testagent_cloud',
+        });
+        expect(JSON.stringify(metadata)).not.toContain('must-not-cross-webview');
+    });
+
+    it('requests only the visible missing cards in one bounded request and ignores stale responses', () => {
+        const { document, items, rows } = createSearchDocument();
+        rows.forEach(row => items.removeChild(row));
+        const panel = document.querySelector('[data-tab-panel]');
+        const controls = document.querySelector('[data-list-controls]');
+        controls?.setAttribute('data-list-kind', 'containers');
+        controls?.setAttribute('data-default-sort-direction', 'desc');
+        const pageSize = controls?.querySelector('[data-page-size]');
+        if (pageSize) {
+            pageSize.value = '50';
+            pageSize.options.push({ value: '50' });
+        }
+        const source = new FakeElement('script', { 'data-container-data': '' });
+        source.textContent = JSON.stringify(Array.from({ length: 1_200 }, (_value, index) => ({
+            id: `svc-${index}`, searchText: `service-${index} user-${index % 29}`, status: index % 2 ? 'running' : 'failed',
+            type: 'testagent_cloud', service_id: `svc-${index}`, user_id: `user-${index % 29}`, created_at: String(index),
+        })));
+        panel?.appendChild(source);
+
+        const runtime = runSearchScript(document);
+        const requests = runtime.messages.filter(message => (message as { command?: string }).command === 'containerCards') as Array<{ command: string; ids: string[]; requestId: string }>;
+        expect(requests).toHaveLength(1);
+        expect(requests[0].ids).toHaveLength(50);
+        expect(items.children).toHaveLength(0);
+
+        runtime.dispatchMessage({ command: 'containerCards', requestId: 'stale-request', records: [] });
+        expect(runtime.messages.filter(message => (message as { command?: string }).command === 'containerCards')).toHaveLength(1);
+        runtime.dispatchMessage({ command: 'containerCards', requestId: requests[0].requestId, records: [] });
+        expect(runtime.messages.filter(message => (message as { command?: string }).command === 'containerCards')).toHaveLength(1);
+    });
+
+    it('applies metadata-only container patches, including removal of the final record', () => {
+        const { document, items, rows, indicator } = createSearchDocument();
+        rows.forEach(row => items.removeChild(row));
+        const panel = document.querySelector('[data-tab-panel]');
+        const controls = document.querySelector('[data-list-controls]');
+        controls?.setAttribute('data-list-kind', 'containers');
+        const source = new FakeElement('script', { 'data-container-data': '' });
+        const record = (id: string, status = 'running') => ({ id, searchText: id, status, type: 'testagent_cloud', service_id: id, user_id: 'user', created_at: '2026' });
+        source.textContent = JSON.stringify([record('old')]);
+        panel?.appendChild(source);
+        const runtime = runSearchScript(document);
+        const initial = runtime.messages.find(message => (message as { command?: string }).command === 'containerCards') as { requestId: string };
+        runtime.dispatchMessage({ command: 'containerCards', requestId: initial.requestId, records: [] });
+
+        runtime.dispatchMessage({ command: 'containersPatch', upsert: [record('new', 'failed')], removed: ['old'], order: ['new'] });
+        const requests = runtime.messages.filter(message => (message as { command?: string }).command === 'containerCards') as Array<{ ids: string[]; requestId: string }>;
+        expect(requests).toHaveLength(2);
+        expect(requests[1].ids).toEqual(['new']);
+        runtime.dispatchMessage({ command: 'containerCards', requestId: requests[1].requestId, records: [] });
+        runtime.dispatchMessage({ command: 'containersPatch', upsert: [], removed: ['new'], order: [] });
+        expect(indicator.textContent).toContain('共0');
+        expect(controls?.hidden).toBe(true);
+        expect(items.children).toHaveLength(0);
+    });
+
+    it('waits for IME composition to finish before filtering containers', () => {
+        const { document, items, rows, searchInput } = createSearchDocument();
+        rows.forEach(row => items.removeChild(row));
+        const panel = document.querySelector('[data-tab-panel]');
+        const controls = document.querySelector('[data-list-controls]');
+        controls?.setAttribute('data-list-kind', 'containers');
+        const source = new FakeElement('script', { 'data-container-data': '' });
+        source.textContent = JSON.stringify(['one', 'two'].map(id => ({ id, searchText: id, status: 'running', type: 'testagent_cloud', service_id: id, user_id: 'user', created_at: '2026' })));
+        panel?.appendChild(source);
+        const runtime = runSearchScript(document);
+        const first = runtime.messages.find(message => (message as { command?: string }).command === 'containerCards') as { requestId: string };
+        runtime.dispatchMessage({ command: 'containerCards', requestId: first.requestId, records: [] });
+
+        searchInput.value = 'two';
+        document.dispatch('input', searchInput, { isComposing: true });
+        runtime.dispatchMessage({ command: 'containersPatch', upsert: [{ id: 'two', searchText: 'two', status: 'stopped', type: 'testagent_cloud', service_id: 'two', user_id: 'user', created_at: '2026' }], removed: [], order: ['one', 'two'] });
+        expect(runtime.messages.filter(message => (message as { command?: string }).command === 'containerCards')).toHaveLength(1);
+        document.dispatch('compositionend', searchInput);
+        const requests = runtime.messages.filter(message => (message as { command?: string }).command === 'containerCards') as Array<{ ids: string[] }>;
+        expect(requests).toHaveLength(2);
+        expect(requests[1].ids).toEqual(['two']);
+    });
+
+    it('restores each container draft when cards are recreated after paging', () => {
+        const { document, items, rows } = createSearchDocument();
+        rows.forEach(row => items.removeChild(row));
+        const panel = document.querySelector('[data-tab-panel]');
+        const controls = document.querySelector('[data-list-controls]');
+        controls?.setAttribute('data-list-kind', 'containers');
+        const source = new FakeElement('script', { 'data-container-data': '' });
+        source.textContent = JSON.stringify(['one', 'two'].map(id => ({
+            id, searchText: id, status: 'running', type: 'testagent_cloud', service_id: id, user_id: 'user', created_at: '2026',
+            html: `<article data-patch-key="service:${id}"></article>`,
+        })));
+        panel?.appendChild(source);
+        runSearchScript(document, { fields: { 'service.one.expirationHours': '24', 'service.two.expirationHours': '48' } });
+        expect(items.children[0]?.querySelector('[data-field]')?.value).toBe('24');
+        const next = controls?.querySelector('[data-page-action="next"]');
+        const previous = controls?.querySelector('[data-page-action="previous"]');
+        if (!next || !previous) {
+            throw new Error('Missing pagination controls');
+        }
+        document.dispatch('click', next);
+        expect(items.children[0]?.querySelector('[data-field]')?.value).toBe('48');
+        document.dispatch('click', previous);
+        expect(items.children[0]?.querySelector('[data-field]')?.value).toBe('24');
+    });
+
+    it('requests fresh markup for a changed visible container and retains its card while waiting', () => {
+        const { document, items, rows } = createSearchDocument();
+        rows.forEach(row => items.removeChild(row));
+        const panel = document.querySelector('[data-tab-panel]');
+        const controls = document.querySelector('[data-list-controls]');
+        controls?.setAttribute('data-list-kind', 'containers');
+        const source = new FakeElement('script', { 'data-container-data': '' });
+        const metadata = { id: 'one', searchText: 'one', status: 'running', type: 'testagent_cloud', service_id: 'one', user_id: 'user', created_at: '2026' };
+        source.textContent = JSON.stringify([{ ...metadata, html: '<article data-patch-key="service:one" data-version="running"></article>' }]);
+        panel?.appendChild(source);
+        const runtime = runSearchScript(document);
+        const originalCard = items.children[0];
+        runtime.dispatchMessage({ command: 'containersPatch', upsert: [{ ...metadata, status: 'stopped' }], removed: [], order: ['one'] });
+        const request = runtime.messages.find(message => (message as { command?: string }).command === 'containerCards') as { ids: string[]; requestId: string };
+        expect(request.ids).toEqual(['one']);
+        expect(items.children[0]).toBe(originalCard);
+        runtime.dispatchMessage({ command: 'containerCards', requestId: request.requestId, records: [{
+            ...metadata, status: 'stopped', html: '<article data-patch-key="service:one" data-version="stopped"></article>',
+        }] });
+        expect(document.parsedTemplates.at(-1)).toContain('data-version="stopped"');
+    });
+
+    it('does not recreate or request visible cards when an off-page record changes', () => {
+        const { document, items, rows } = createSearchDocument();
+        rows.forEach(row => items.removeChild(row));
+        const panel = document.querySelector('[data-tab-panel]');
+        const controls = document.querySelector('[data-list-controls]');
+        controls?.setAttribute('data-list-kind', 'containers');
+        const source = new FakeElement('script', { 'data-container-data': '' });
+        const record = (id: string) => ({ id, searchText: id, status: 'running', type: 'testagent_cloud', service_id: id, user_id: 'user', created_at: '2026' });
+        source.textContent = JSON.stringify(['one', 'two'].map(id => ({ ...record(id), html: `<article data-patch-key="service:${id}"></article>` })));
+        panel?.appendChild(source);
+        const runtime = runSearchScript(document);
+        const originalCard = items.children[0];
+        const templates = document.parsedTemplates.length;
+        runtime.dispatchMessage({ command: 'containersPatch', upsert: [{ ...record('two'), status: 'stopped' }], removed: [], order: ['one', 'two'] });
+        expect(items.children[0]).toBe(originalCard);
+        expect(document.parsedTemplates).toHaveLength(templates);
+        expect(runtime.messages.filter(message => (message as { command?: string }).command === 'containerCards')).toHaveLength(0);
+    });
+
     it('defaults container sorting to creation time descending', () => {
         const { document, rows, items } = createSearchDocument();
         const controls = document.querySelector('[data-list-controls]');
