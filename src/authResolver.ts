@@ -10,7 +10,8 @@ import { Log } from './common/logger';
 import SSHDestination from './ssh/sshDestination';
 import SSHConnection, { SSHTunnelConfig } from './ssh/sshConnection';
 import SSHConfiguration from './ssh/sshConfig';
-import { gatherIdentityFiles, SSHKey } from './ssh/identityFiles';
+// import { gatherIdentityFiles } from './ssh/identityFiles';
+import type { SSHKey } from './ssh/identityFiles';
 import { untildify, exists as fileExists } from './common/files';
 import { findRandomPort } from './common/ports';
 import { disposeAll } from './common/disposable';
@@ -559,9 +560,11 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
         const preferredAuthentications = sshHostConfig['PreferredAuthentications']
             ? sshHostConfig['PreferredAuthentications'].split(',').map(value => value.trim())
             : ['publickey', 'password', 'keyboard-interactive'];
-        const identityFiles: string[] = (sshHostConfig['IdentityFile'] as unknown as string[]) || [];
-        const identitiesOnly = (sshHostConfig['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
-        const identityKeys = await gatherIdentityFiles(identityFiles, this.sshAgentSock, identitiesOnly, this.logger);
+        // SSH currently uses no authentication; retain key discovery for future use.
+        // const identityFiles: string[] = (sshHostConfig['IdentityFile'] as unknown as string[]) || [];
+        // const identitiesOnly = (sshHostConfig['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
+        // const identityKeys = await gatherIdentityFiles(identityFiles, this.sshAgentSock, identitiesOnly, this.logger);
+        const identityKeys: SSHKey[] = [];
         if (signal?.aborted) {
             throw new Error('码云初始化脚本执行已取消');
         }
@@ -584,9 +587,10 @@ export class RemoteSSHResolver implements vscode.RemoteAuthorityResolver, vscode
                 const proxyPort = proxyHostConfig['Port'] ? parseInt(proxyHostConfig['Port'], 10) : (proxy.port || sshPort);
                 const proxyAgentForward = enableAgentForwarding && (proxyHostConfig['ForwardAgent'] || 'no').toLowerCase() === 'yes';
                 const proxyAgent = proxyAgentForward && this.sshAgentSock ? new ssh2.OpenSSHAgent(this.sshAgentSock) : undefined;
-                const proxyIdentityFiles: string[] = (proxyHostConfig['IdentityFile'] as unknown as string[]) || [];
-                const proxyIdentitiesOnly = (proxyHostConfig['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
-                const proxyIdentityKeys = await gatherIdentityFiles(proxyIdentityFiles, this.sshAgentSock, proxyIdentitiesOnly, this.logger);
+                // const proxyIdentityFiles: string[] = (proxyHostConfig['IdentityFile'] as unknown as string[]) || [];
+                // const proxyIdentitiesOnly = (proxyHostConfig['IdentitiesOnly'] || 'no').toLowerCase() === 'yes';
+                // const proxyIdentityKeys = await gatherIdentityFiles(proxyIdentityFiles, this.sshAgentSock, proxyIdentitiesOnly, this.logger);
+                const proxyIdentityKeys: SSHKey[] = [];
                 const proxyAuthHandler = this.getSSHAuthHandler(proxyUser, proxyHostName, proxyIdentityKeys, preferredAuthentications);
                 const proxyConnection = new SSHConnection({
                     host: !proxyStream ? proxyHostName : undefined,

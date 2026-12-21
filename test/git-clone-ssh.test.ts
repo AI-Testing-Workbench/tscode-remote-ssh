@@ -16,6 +16,36 @@ describe('码云初始化脚本执行', () => {
         vscode.resetConfiguration();
     });
 
+    it('无认证连接及跳板连接不收集本地密钥', async () => {
+        const identityFiles = await import('../src/ssh/identityFiles');
+        const gatherKeys = vi.spyOn(identityFiles, 'gatherIdentityFiles');
+        const configs: SSHConnectionType['config'][] = [];
+        vi.spyOn(SSHConnection.prototype, 'connect').mockImplementation(function (this: SSHConnectionType) {
+            configs.push(this.config);
+            return Promise.resolve(this);
+        });
+        vi.spyOn(SSHConnection.prototype, 'forwardOut').mockImplementation(function (this: SSHConnectionType) {
+            configs.push(this.config);
+            return Promise.resolve({} as ClientChannel);
+        });
+        vi.spyOn(SSHConnection.prototype, 'sftp').mockResolvedValue({ end: vi.fn() } as unknown as import('ssh2').SFTPWrapper);
+        vi.spyOn(SSHConnection.prototype, 'close').mockResolvedValue(undefined);
+        mockSSHConfig({ ProxyJump: 'jump-host', IdentityFile: '/test/private-key' });
+
+        const session = await createResolver().openSftpSession({
+            serviceId: 'service-1', host: 'repo-host', hostName: '10.20.30.40', port: 2222,
+        });
+
+        expect(configs).toHaveLength(2);
+        for (const config of configs) {
+            const callback = vi.fn();
+            config.authHandler!(null, null, callback);
+            expect(callback).toHaveBeenCalledWith({ type: 'none', username: 'ssh-config-user' });
+        }
+        expect(gatherKeys).not.toHaveBeenCalled();
+        await session.dispose();
+    });
+
     it('使用实时服务地址并将脚本输出写入容器日志', async () => {
         const connectionConfigs: SSHConnectionType['config'][] = [];
         const channel = createSSHChannel();
