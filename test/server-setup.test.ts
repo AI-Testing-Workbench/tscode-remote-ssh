@@ -85,6 +85,28 @@ describe('server setup client validation flag', () => {
     });
 
     for (const platform of ['linux', 'windows'] as const) {
+        it(`executes the ${platform} setup script without logging it`, async () => {
+            const trace = vi.fn();
+            const execute = vi.fn(async (command: string) => ({ ...resultForCommand(command), stderr: 'diagnostic' }));
+            const connection = {
+                exec: vi.fn(async (command: string) => command === 'uname -s'
+                    ? { stdout: '', stderr: '' }
+                    : execute(command)),
+                execPartial: execute,
+            } as unknown as SSHConnection;
+
+            const result = await installCodeServer(connection, [], [], platform, false, { trace } as unknown as Log, process.cwd());
+
+            expect(execute).toHaveBeenCalledOnce();
+            expect(extractScript(execute.mock.calls[0][0])).toContain('local-commit-123');
+            expect(result).toMatchObject({ exitCode: 0, listeningOn: 1234, connectionToken: 'token' });
+            expect(trace).not.toHaveBeenCalledWith('Server install command:', expect.anything());
+            expect(trace).toHaveBeenCalledWith('Server install command stderr:', 'diagnostic');
+            expect(trace).toHaveBeenCalledWith('Server install command stdout:', expect.stringContaining('exitCode==0=='));
+        });
+    }
+
+    for (const platform of ['linux', 'windows'] as const) {
         it(`adds the flag for ${platform} when enabled`, async () => {
             const script = await generateScript(platform, true);
 

@@ -109,8 +109,6 @@ export async function installCodeServer(
     if (platform === 'windows') {
         const installServerScript = generatePowerShellInstallScript(installOptions, extensionPath);
 
-        logger.trace('Server install command:', installServerScript);
-
         const installDir = `$HOME\\${vscodeServerConfig.serverDataFolderName}\\install`;
         const installScript = `${installDir}\\${DISTRO_COMMIT}.ps1`;
         const endRegex = new RegExp(`${scriptId}: end`);
@@ -156,7 +154,6 @@ export async function installCodeServer(
     } else {
         const installServerScript = generateBashInstallScript(installOptions, extensionPath);
 
-        logger.trace('Server install command:', installServerScript);
         // Use base64 encoding to avoid shell quoting issues across different login shells (bash, csh, tcsh, fish).
         // csh cannot handle multi-line strings inside single quotes with -c, so piping via base64 is the most portable approach.
         const base64Script = Buffer.from(installServerScript).toString('base64');
