@@ -379,6 +379,43 @@ describe('Admin Webview search', () => {
         expect(items.children).toHaveLength(0);
     });
 
+    it('shows only the relevant empty state as containers and search results change', () => {
+        const { document, items, rows, searchInput, emptySearch } = createSearchDocument();
+        rows.forEach(row => items.removeChild(row));
+        const panel = document.querySelector('[data-tab-panel]');
+        const controls = document.querySelector('[data-list-controls]');
+        controls?.setAttribute('data-list-kind', 'containers');
+        const list = document.querySelector('[data-resource-list]');
+        const emptyData = new FakeElement('p', { 'data-empty-data': '' });
+        list?.appendChild(emptyData);
+        const source = new FakeElement('script', { 'data-container-data': '' });
+        source.textContent = '[]';
+        panel?.appendChild(source);
+        const runtime = runSearchScript(document);
+
+        expect(emptyData.hidden).toBe(false);
+        expect(emptySearch.hidden).toBe(true);
+
+        searchInput.value = 'missing';
+        document.dispatch('input', searchInput);
+        expect(emptyData.hidden).toBe(false);
+        expect(emptySearch.hidden).toBe(true);
+
+        const container = { id: 'one', searchText: 'one', status: 'running', type: 'testagent_cloud', service_id: 'one', user_id: 'user', created_at: '2026' };
+        runtime.dispatchMessage({ command: 'containersPatch', upsert: [container], removed: [], order: ['one'] });
+        expect(emptyData.hidden).toBe(true);
+        expect(emptySearch.hidden).toBe(false);
+
+        searchInput.value = '';
+        document.dispatch('input', searchInput);
+        expect(emptyData.hidden).toBe(true);
+        expect(emptySearch.hidden).toBe(true);
+
+        runtime.dispatchMessage({ command: 'containersPatch', upsert: [], removed: ['one'], order: [] });
+        expect(emptyData.hidden).toBe(false);
+        expect(emptySearch.hidden).toBe(true);
+    });
+
     it('waits for IME composition to finish before filtering containers', () => {
         const { document, items, rows, searchInput } = createSearchDocument();
         rows.forEach(row => items.removeChild(row));

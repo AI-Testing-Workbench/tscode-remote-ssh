@@ -970,7 +970,7 @@ const applyListView = () => {
         const emptyData = list.querySelector('[data-empty-data]');
         if (emptyData) emptyData.hidden = rows.length !== 0;
         const emptySearch = list.querySelector('[data-empty-search]');
-        if (emptySearch) emptySearch.hidden = matching.length !== 0;
+        if (emptySearch) emptySearch.hidden = rows.length === 0 || matching.length !== 0;
         const indicator = controls.querySelector('[data-page-indicator]');
         if (indicator) indicator.textContent = '第 ' + page + '/' + pageCount + ' 页 · 共' + matching.length + ' 个条目';
         const previous = controls.querySelector('[data-page-action="previous"]');
