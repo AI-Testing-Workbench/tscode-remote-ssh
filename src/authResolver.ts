@@ -33,7 +33,7 @@ import type { ContainerConfigEntry } from './containerConfig';
 
 const PASSWORD_RETRY_COUNT = 3;
 const PASSPHRASE_RETRY_COUNT = 3;
-const GIT_CLONE_SSH_CONNECT_ATTEMPTS = 10;
+const GIT_CLONE_SSH_CONNECT_ATTEMPTS = 31;
 const GIT_CLONE_SSH_RETRY_DELAY_MS = 1000;
 
 function isSSHReadinessError(error: unknown): boolean {
