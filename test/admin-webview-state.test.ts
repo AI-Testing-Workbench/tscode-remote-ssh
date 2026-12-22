@@ -52,6 +52,8 @@ class FakeElement {
     public value = '';
     public type = '';
     public textContent = '';
+    public content: { firstElementChild: FakeElement | null } | undefined;
+    private templateHtml = '';
     public selectionStart: number | null = null;
     public selectionEnd: number | null = null;
     public selectionDirection = 'none';
@@ -61,6 +63,9 @@ class FakeElement {
         private readonly tagName: string,
         private readonly attributes: Record<string, string> = {},
     ) {
+        if (tagName === 'template') {
+            this.content = { firstElementChild: null };
+        }
         this.value = attributes.value ?? '';
         this.type = attributes.type ?? '';
         this.open = 'open' in attributes;
@@ -68,12 +73,49 @@ class FakeElement {
         (attributes.class ?? '').split(/\s+/).filter(Boolean).forEach(value => this.classList.add(value));
     }
 
+    public set innerHTML(value: string) {
+        this.templateHtml = value;
+        const key = /data-patch-key="([^"]+)"/.exec(value)?.[1];
+        if (this.content) {
+            const card = key ? new FakeElement('article', { 'data-patch-key': key }) : null;
+            if (card) {
+                card.rect = { left: 0, top: 320, right: 900, bottom: 436, width: 900, height: 116 };
+            }
+            this.content.firstElementChild = card;
+        }
+    }
+
+    public get innerHTML(): string {
+        return this.templateHtml;
+    }
+
     public appendChild(child: FakeElement): FakeElement {
+        this.insertBefore(child, null);
+        return child;
+    }
+
+    public insertBefore(child: FakeElement, before: FakeElement | null): FakeElement {
+        if (child.parent) {
+            const currentIndex = child.parent.children.indexOf(child);
+            if (currentIndex >= 0) {
+                child.parent.children.splice(currentIndex, 1);
+            }
+        }
         child.parent = this;
-        this.children.push(child);
+        const beforeIndex = before ? this.children.indexOf(before) : -1;
+        this.children.splice(beforeIndex < 0 ? this.children.length : beforeIndex, 0, child);
         if (this.tagName === 'select' && child.tagName === 'option') {
             this.options.push({ value: child.value });
         }
+        return child;
+    }
+
+    public removeChild(child: FakeElement): FakeElement {
+        const index = this.children.indexOf(child);
+        if (index >= 0) {
+            this.children.splice(index, 1);
+        }
+        child.parent = undefined;
         return child;
     }
 
@@ -241,12 +283,14 @@ function dispatchChange(element: FakeElement): void {
 interface ScriptRuntime {
     getState: () => Record<string, unknown>;
     messages: unknown[];
+    scrollCalls: Array<[number, number]>;
     dispatchMessage: (data: unknown) => void;
 }
 
 function runScript(document: FakeDocument, initialState: Record<string, unknown>): ScriptRuntime {
     let state = initialState;
     const messages: unknown[] = [];
+    const scrollCalls: Array<[number, number]> = [];
     const windowListeners: WindowEventListener[] = [];
     new Script(ADMIN_WEBVIEW_SCRIPT).runInNewContext({
         acquireVsCodeApi: () => ({
@@ -257,6 +301,8 @@ function runScript(document: FakeDocument, initialState: Record<string, unknown>
         Event,
         document,
         window: {
+            scrollY: 50,
+            scrollTo: (left: number, top: number) => { scrollCalls.push([left, top]); },
             addEventListener: (type: string, listener: WindowEventListener) => {
                 if (type === 'message') {
                     windowListeners.push(listener);
@@ -267,6 +313,7 @@ function runScript(document: FakeDocument, initialState: Record<string, unknown>
     return {
         getState: () => state,
         messages,
+        scrollCalls,
         dispatchMessage: data => windowListeners.forEach(listener => listener({ data })),
     };
 }
@@ -554,6 +601,78 @@ function createCollapsibleDocument(): { document: FakeDocument; uploadCard: Fake
 }
 
 describe('Admin Webview state', () => {
+    it('persists a PVC return intent across volume and container Webview reconstruction', () => {
+        const initialState: Record<string, unknown> = {};
+        const firstDocument = new FakeDocument();
+        const volumeTab = new FakeElement('button', { 'data-tab': 'volume', class: 'tab-button active' });
+        const card = new FakeElement('article', { 'data-patch-key': 'service:service-1' });
+        card.rect = { left: 0, top: 184, right: 900, bottom: 300, width: 900, height: 116 };
+        const action = new FakeElement('button', { 'data-action': 'openContainerVolume', 'data-service-id': 'service-1', 'data-user-id': 'user-1' });
+        card.appendChild(action);
+        firstDocument.appendChild(volumeTab);
+        firstDocument.appendChild(card);
+        const firstRuntime = runScript(firstDocument, initialState);
+
+        firstDocument.dispatch('click', action);
+        const savedIntent = firstRuntime.getState().volumeReturnIntent as Record<string, unknown>;
+        expect(savedIntent).toMatchObject({ serviceId: 'service-1', offset: 184, requestId: '1', entered: false, returned: false });
+
+        const volumeDocument = new FakeDocument();
+        volumeDocument.appendChild(new FakeElement('button', { 'data-tab': 'volume', class: 'tab-button active' }));
+        const volumeRuntime = runScript(volumeDocument, firstRuntime.getState());
+        volumeRuntime.dispatchMessage({ command: 'operationComplete', action: 'openContainerVolume', requestId: '1', succeeded: true });
+        expect(volumeRuntime.getState().volumeReturnIntent).toMatchObject({ entered: true, returned: false });
+
+        const containerDocument = new FakeDocument();
+        containerDocument.appendChild(new FakeElement('button', { 'data-tab': 'containers', class: 'tab-button active' }));
+        const panel = new FakeElement('section', { 'data-tab-panel': '' });
+        const controls = new FakeElement('div', {
+            'data-list-controls': '', 'data-list-kind': 'containers', 'data-page': '1',
+            'data-default-sort': 'created_time', 'data-default-sort-direction': 'asc',
+        });
+        const list = new FakeElement('div', { 'data-resource-list': '' });
+        const items = new FakeElement('div', { 'data-resource-items': '' });
+        list.appendChild(items);
+        panel.appendChild(controls);
+        panel.appendChild(list);
+        containerDocument.appendChild(panel);
+        const source = new FakeElement('script', { 'data-container-data': '' });
+        source.textContent = JSON.stringify([{ id: 'service-1', status: 'running', type: 'testagent_cloud', searchText: 'service-1', created_time: '2026-12-22T00:00:00Z' }]);
+        containerDocument.appendChild(source);
+        const containerRuntime = runScript(containerDocument, volumeRuntime.getState());
+        expect(containerRuntime.getState().volumeReturnIntent).toMatchObject({ entered: true, returned: true });
+        const cardRequest = containerRuntime.messages.find(message => (message as { command?: string }).command === 'containerCards') as {
+            command: string;
+            ids: string[];
+            requestId: string;
+        } | undefined;
+        expect(cardRequest).toMatchObject({ command: 'containerCards', ids: ['service-1'] });
+        expect(containerRuntime.scrollCalls).toEqual([]);
+
+        containerRuntime.dispatchMessage({
+            command: 'containerCards',
+            requestId: cardRequest?.requestId,
+            records: [{ id: 'service-1', html: '<article data-patch-key="service:service-1"></article>' }],
+        });
+
+        expect(items.children).toHaveLength(1);
+        expect(items.children[0].getAttribute('data-patch-key')).toBe('service:service-1');
+        expect(containerRuntime.scrollCalls).toEqual([[0, 186]]);
+        expect(containerRuntime.getState()).not.toHaveProperty('volumeReturnIntent');
+        expect(JSON.stringify(containerRuntime.getState())).not.toContain('user-1');
+    });
+
+    it('clears a saved PVC return intent when its matching operation fails', () => {
+        const document = new FakeDocument();
+        document.appendChild(new FakeElement('button', { 'data-tab': 'containers', class: 'tab-button active' }));
+        const runtime = runScript(document, {
+            volumeReturnIntent: { serviceId: 'service-1', requestId: 'pvc-request-1', offset: 80, entered: true, returned: false },
+        });
+        runtime.dispatchMessage({ command: 'operationComplete', action: 'openContainerVolume', requestId: 'pvc-request-1', succeeded: false });
+
+        expect(runtime.getState()).not.toHaveProperty('volumeReturnIntent');
+    });
+
     it('highlights the line and point of the hovered native tooltip area', () => {
         const document = new FakeDocument();
         const scroll = new FakeElement('div', { 'data-pivot-chart-frame': '' });

@@ -121,6 +121,7 @@ export class AdminPanel implements vscode.Disposable {
     private generation = 0;
     private webviewReady = false;
     private pendingAdminUpdate = false;
+    private pendingVolumeOperationComplete: { action: string; requestId?: string; succeeded: boolean } | undefined;
     private renderedAdminState: AdminPanelState | undefined;
     private webviewRevision = 0;
     private readonly activeRequestIds = new Set<string>();
@@ -222,6 +223,7 @@ export class AdminPanel implements vscode.Disposable {
         this.operationGeneration = undefined;
         this.webviewReady = false;
         this.pendingAdminUpdate = false;
+        this.pendingVolumeOperationComplete = undefined;
         this.renderedAdminState = undefined;
         this.activeRequestIds.clear();
         this.abortInitializations();
@@ -273,6 +275,7 @@ export class AdminPanel implements vscode.Disposable {
         switch (message.command) {
             case 'ready':
                 this.webviewReady = true;
+                this.flushPendingVolumeOperationComplete(panel, generation);
                 this.flushPendingAdminUpdate(panel, generation);
                 if (this.state.status === 'loading' && !this.refreshPromise) {
                     await this.refresh(panel, generation);
@@ -360,6 +363,7 @@ export class AdminPanel implements vscode.Disposable {
             return;
         }
 
+        let operationSucceeded = false;
         try {
             this.operationInFlight = true;
             this.operationGeneration = generation;
@@ -426,6 +430,7 @@ export class AdminPanel implements vscode.Disposable {
                     message.userId,
                     message.serviceId,
                 );
+                operationSucceeded = true;
                 return;
             }
             const changed = await this.executeAction(adminApi, message, panel, generation);
@@ -439,7 +444,7 @@ export class AdminPanel implements vscode.Disposable {
             }
         } finally {
             this.flushPendingAdminUpdate(panel, generation);
-            this.completeOperation(panel, generation, message.command, requestId);
+            this.completeOperation(panel, generation, message.command, requestId, message.command === 'openContainerVolume' ? operationSucceeded : undefined);
             this.clearOperation(panel, generation);
         }
     }
@@ -1539,16 +1544,38 @@ export class AdminPanel implements vscode.Disposable {
         }
     }
 
-    private completeOperation(panel: vscode.WebviewPanel, generation: number, action: string, requestId?: string): void {
+    private completeOperation(panel: vscode.WebviewPanel, generation: number, action: string, requestId?: string, succeeded?: boolean): void {
         if (!this.isActive(panel, generation)) {
             return;
         }
-        void panel.webview.postMessage({
+        const completion = {
             command: 'operationComplete',
             action,
+            ...(succeeded === undefined ? {} : { succeeded }),
             ...(requestId ? { requestId } : {}),
-        })
-            .then(() => undefined, () => undefined);
+        };
+        if (action === 'openContainerVolume' && succeeded !== undefined && !this.webviewReady) {
+            this.pendingVolumeOperationComplete = { action, requestId, succeeded };
+            return;
+        }
+        void panel.webview.postMessage(completion).then(delivered => {
+            if (action === 'openContainerVolume' && !delivered && this.isActive(panel, generation)) {
+                this.pendingVolumeOperationComplete = { action, requestId, succeeded: succeeded === true };
+            }
+        }, () => {
+            if (action === 'openContainerVolume' && this.isActive(panel, generation)) {
+                this.pendingVolumeOperationComplete = { action, requestId, succeeded: succeeded === true };
+            }
+        });
+    }
+
+    private flushPendingVolumeOperationComplete(panel: vscode.WebviewPanel, generation: number): void {
+        const completion = this.pendingVolumeOperationComplete;
+        if (!completion || !this.isActive(panel, generation) || !this.webviewReady) {
+            return;
+        }
+        this.pendingVolumeOperationComplete = undefined;
+        this.completeOperation(panel, generation, completion.action, completion.requestId, completion.succeeded);
     }
 
     private handleContainerOperationEvent(event: ContainerOperationEvent): void {
@@ -1765,6 +1792,7 @@ export class AdminPanel implements vscode.Disposable {
         this.operationGeneration = undefined;
         this.webviewReady = false;
         this.pendingAdminUpdate = false;
+        this.pendingVolumeOperationComplete = undefined;
         this.renderedAdminState = undefined;
         this.activeRequestIds.clear();
         this.abortInitializations();

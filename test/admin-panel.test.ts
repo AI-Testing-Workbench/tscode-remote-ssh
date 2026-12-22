@@ -2430,6 +2430,26 @@ describe('AdminPanel', () => {
         }
     });
 
+    it('replays a PVC operation result that arrives before the Webview is ready', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const session = { frameUrl: 'http://127.0.0.1:39123/ticket/ticket-value', dispose: vi.fn() };
+        const bridge = { createSession: vi.fn(async () => session), dispose: vi.fn() };
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi), fileBrowserBridge: bridge });
+
+        await adminPanel.open();
+        panel.webview.postMessage.mockClear();
+        await send(panel, { command: 'openContainerVolume', userId: 'user-1', serviceId: 'service-1', requestId: 'pvc-request-1' });
+
+        expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ command: 'operationComplete' }));
+        await send(panel, { command: 'ready' });
+
+        expect(panel.webview.postMessage).toHaveBeenCalledWith({
+            command: 'operationComplete', action: 'openContainerVolume', requestId: 'pvc-request-1', succeeded: true,
+        });
+    });
+
     it('defers a pending container refresh while a select is open and sends the latest patch on close', async () => {
         vi.useFakeTimers();
         const panel = createWebviewPanel();

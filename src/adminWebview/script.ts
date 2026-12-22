@@ -17,6 +17,61 @@ const getSavedState = () => {
     return saved && typeof saved === 'object' ? saved : {};
 };
 
+const savedVolumeReturnIntent = getSavedState().volumeReturnIntent;
+let volumeReturnIntent = savedVolumeReturnIntent && typeof savedVolumeReturnIntent.serviceId === 'string'
+    && typeof savedVolumeReturnIntent.requestId === 'string'
+    && typeof savedVolumeReturnIntent.offset === 'number'
+    ? { ...savedVolumeReturnIntent }
+    : undefined;
+let volumeActionRendered = false;
+let userScrollVersion = 0;
+let volumeReturnScrollVersion = 0;
+let updatingAdminPage = false;
+const setVolumeReturnIntent = intent => {
+    volumeReturnIntent = intent;
+    const saved = getSavedState();
+    if (intent) vscode.setState({ ...saved, volumeReturnIntent: intent });
+    else {
+        const next = { ...saved };
+        delete next.volumeReturnIntent;
+        vscode.setState(next);
+    }
+};
+
+if (volumeReturnIntent) {
+    const activeTab = document.querySelector('.tab-button.active')?.getAttribute('data-tab');
+    if (activeTab === 'volume') {
+        volumeActionRendered = true;
+        volumeReturnIntent.entered = true;
+        setVolumeReturnIntent(volumeReturnIntent);
+    } else if (activeTab === 'containers' && volumeReturnIntent.entered === true) {
+        volumeReturnIntent.returned = true;
+        setVolumeReturnIntent(volumeReturnIntent);
+    }
+}
+
+const finishVolumeReturn = () => {
+    const intent = volumeReturnIntent;
+    if (updatingAdminPage || !intent || intent.entered !== true || intent.returned !== true) return;
+    if (userScrollVersion !== volumeReturnScrollVersion) {
+        setVolumeReturnIntent(undefined);
+        return;
+    }
+    const card = Array.from(document.querySelectorAll('[data-resource-items] [data-patch-key]'))
+        .find(item => item.getAttribute('data-patch-key') === 'service:' + intent.serviceId);
+    if (!card) {
+        const record = containerRecords.find(item => item.id === intent.serviceId);
+        if (!record || typeof record.html === 'string') {
+            setVolumeReturnIntent(undefined);
+        }
+        return;
+    }
+    setVolumeReturnIntent(undefined);
+    if (typeof intent.offset === 'number' && typeof window.scrollTo === 'function') {
+        window.scrollTo(0, Math.max(0, card.getBoundingClientRect().top + window.scrollY - intent.offset));
+    }
+};
+
 const getFieldStateKey = field => {
     const explicitKey = field.getAttribute('data-persist-key');
     if (explicitKey) return explicitKey;
@@ -609,9 +664,18 @@ const applyAdminUpdate = html => {
     restoreDataPivotSelection();
     syncCustomSelects();
     readContainerRecords();
+    updatingAdminPage = true;
     applyListView();
     setupVolumeFrame();
     restorePageState(pageState);
+    updatingAdminPage = false;
+    const activeTab = document.querySelector('.tab-button.active')?.getAttribute('data-tab');
+    if (volumeReturnIntent && activeTab === 'volume') volumeActionRendered = true;
+    if (volumeReturnIntent?.entered === true && activeTab === 'containers') {
+        volumeReturnIntent.returned = true;
+        setVolumeReturnIntent(volumeReturnIntent);
+        finishVolumeReturn();
+    }
 };
 
 let volumeFrameTimer;
@@ -936,11 +1000,23 @@ const applyListView = () => {
             return searchTokens.every(token => text.includes(token)) && (statusFilter === 'all' || row.status === statusFilter) && (typeFilter === 'all' || row.type === typeFilter);
         });
         const pageCount = Math.max(1, Math.ceil(matching.length / pageSize));
+        if (volumeReturnIntent?.entered === true && volumeReturnIntent.returned === true) {
+            const targetIndex = matching.findIndex(record => record.id === volumeReturnIntent.serviceId);
+            if (targetIndex < 0) {
+                setVolumeReturnIntent(undefined);
+            } else {
+                controls.setAttribute('data-page', String(Math.floor(targetIndex / pageSize) + 1));
+            }
+        }
         const page = Math.min(Math.max(1, Number(controls.getAttribute('data-page') || '1')), pageCount);
         controls.setAttribute('data-page', String(page));
         const visible = matching.slice((page - 1) * pageSize, page * pageSize);
         const viewKey = JSON.stringify({ ids: visible.map(record => record.id), page, pageSize, searchTokens, statusFilter, typeFilter, sortKey, direction });
         const missing = visible.filter(record => typeof record.html !== 'string').map(record => record.id);
+        if (volumeReturnIntent?.returned === true) {
+            const targetIndex = missing.indexOf(volumeReturnIntent.serviceId);
+            if (targetIndex > 0) missing.unshift(missing.splice(targetIndex, 1)[0]);
+        }
         requestContainerCards(missing, viewKey);
         saveFormState();
         const existing = new Map(Array.from(items.children || []).map(card => [card.getAttribute('data-patch-key'), card]));
@@ -966,6 +1042,7 @@ const applyListView = () => {
             if (items.children[index] !== card) items.insertBefore(card, items.children[index] || null);
         });
         Array.from(items.children || []).forEach(card => { if (!cards.includes(card)) items.removeChild(card); });
+        finishVolumeReturn();
         items.hidden = matching.length === 0;
         const emptyData = list.querySelector('[data-empty-data]');
         if (emptyData) emptyData.hidden = rows.length !== 0;
@@ -1167,6 +1244,13 @@ const updateAutomationTaskFields = () => {
 };
 
 document.addEventListener('click', event => {
+    const clickedTab = event.target?.closest?.('[data-action="tab"]');
+    if (clickedTab) {
+        const tab = clickedTab.getAttribute('data-tab');
+    }
+    if (volumeReturnIntent?.returned === true && (!clickedTab || clickedTab.getAttribute('data-tab') !== 'containers')) {
+        setVolumeReturnIntent(undefined);
+    }
     const target = event.target;
     const option = target && target.closest ? target.closest('[data-select-option]') : null;
     if (option) {
@@ -1228,10 +1312,14 @@ document.addEventListener('click', event => {
         return;
     }
     if (action === 'tab') {
+        const tab = button.getAttribute('data-tab');
+        if (volumeReturnIntent?.entered === true && button.getAttribute('data-tab') === 'containers') {
+            volumeReturnIntent.returned = true;
+            setVolumeReturnIntent(volumeReturnIntent);
+        }
         saveListState();
         const saved = getSavedState();
         vscode.setState({ ...saved, listKind: tabKind(button.getAttribute('data-tab')) });
-        const tab = button.getAttribute('data-tab');
         const pivotSelection = getDataPivotSelection();
         const hasSelection = typeof pivotSelection.rangeStart === 'string' && typeof pivotSelection.rangeEnd === 'string'
             && typeof pivotSelection.interval === 'string' && (pivotSelection.selectedSeries === null || Array.isArray(pivotSelection.selectedSeries));
@@ -1253,11 +1341,34 @@ document.addEventListener('click', event => {
     if (action === 'getContainerLog') {
         openContainerLog(button.getAttribute('data-service-id') || '');
     }
-    const requestId = post(action, { ...readForm(form), ...readButtonData(button) }, true);
+    let requestId;
+    if (action === 'openContainerVolume') {
+        const card = button.closest('[data-patch-key]');
+        saveFormState();
+        saveCollapsibleState();
+        requestId = String(++nextRequestId);
+        setVolumeReturnIntent(card ? {
+            serviceId: button.getAttribute('data-service-id') || '',
+            offset: card.getBoundingClientRect().top,
+            requestId,
+            entered: false,
+            returned: false,
+        } : undefined);
+        volumeActionRendered = false;
+        volumeReturnScrollVersion = userScrollVersion;
+        if (typeof vscode.postMessage === 'function') {
+            vscode.postMessage({ command: action, ...readForm(form), ...readButtonData(button), requestId });
+        }
+    } else {
+        requestId = post(action, { ...readForm(form), ...readButtonData(button) }, true);
+    }
     if (requestId) button.setAttribute('data-request-id', requestId);
 });
 
 document.addEventListener('input', event => {
+    if (volumeReturnIntent?.returned === true) {
+        setVolumeReturnIntent(undefined);
+    }
     const target = event.target;
     if (target && target.matches && target.matches('[data-field]')) {
         saveFormState(target);
@@ -1310,6 +1421,9 @@ document.addEventListener('change', event => {
     }
     if (select && select.matches && select.matches('[data-field="image"]')) updateImageOverrideFromSelection();
     if (select && select.matches && select.matches('[data-sort-select], [data-status-filter], [data-type-filter], [data-page-size]')) {
+        if (select.closest('[data-list-controls]')?.getAttribute('data-list-kind') === 'containers') {
+        }
+        setVolumeReturnIntent(undefined);
         const controls = select.closest('[data-list-controls]');
         controls?.setAttribute('data-page', '1');
         saveListState();
@@ -1358,7 +1472,9 @@ window.addEventListener('message', event => {
         containerDataLoaded = true;
         applyListView();
     } else if (message.command === 'containerCards' && typeof message.requestId === 'string' && Array.isArray(message.records)) {
-        if (!pendingContainerCards || pendingContainerCards.requestId !== message.requestId) return;
+        if (!pendingContainerCards || pendingContainerCards.requestId !== message.requestId) {
+            return;
+        }
         const pending = pendingContainerCards;
         pendingContainerCards = undefined;
         const current = getListContext();
@@ -1393,6 +1509,12 @@ window.addEventListener('message', event => {
             const record = byId.get(id);
             return !record || typeof record.html !== 'string';
         })) failedContainerCardKey = containerDataRevision + ':' + pending.viewKey;
+        if (volumeReturnIntent?.returned === true && pending.ids.includes(volumeReturnIntent.serviceId)) {
+            const target = byId.get(volumeReturnIntent.serviceId);
+            if (!target || typeof target.html !== 'string') {
+                setVolumeReturnIntent(undefined);
+            }
+        }
         applyListView();
     } else if (message.command === 'adminChromeUpdate') {
         const nextRoot = parseAdminContent(message.html);
@@ -1429,6 +1551,17 @@ window.addEventListener('message', event => {
         applyListView();
     } else return;
 });
+const cancelVolumeReturnOnScroll = () => {
+    if (volumeReturnIntent?.returned === true) {
+        userScrollVersion += 1;
+        setVolumeReturnIntent(undefined);
+    }
+};
+window.addEventListener('wheel', cancelVolumeReturnOnScroll, { passive: true });
+window.addEventListener('touchstart', cancelVolumeReturnOnScroll, { passive: true });
+window.addEventListener('keydown', event => {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) cancelVolumeReturnOnScroll();
+});
 
 window.addEventListener('message', event => {
     const message = event.data;
@@ -1441,6 +1574,16 @@ window.addEventListener('message', event => {
     const message = event.data;
     if (!message || typeof message !== 'object') return;
     if (message.command !== 'operationComplete') return;
+
+    const matchesVolumeIntent = message.action === 'openContainerVolume' && volumeReturnIntent?.requestId === message.requestId;
+    if (matchesVolumeIntent) {
+        if (message.succeeded !== true || !volumeActionRendered) {
+            setVolumeReturnIntent(undefined);
+        } else {
+            volumeReturnIntent.entered = true;
+            setVolumeReturnIntent(volumeReturnIntent);
+        }
+    }
 
     document.querySelectorAll('[data-action]').forEach(button => {
         if (!button.classList.contains('is-loading')) return;

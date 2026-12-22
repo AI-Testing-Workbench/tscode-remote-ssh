@@ -28,6 +28,14 @@ class FakeClassList {
     public remove(value: string): void {
         this.values.delete(value);
     }
+
+    public toggle(value: string, force?: boolean): void {
+        if (force ?? !this.values.has(value)) {
+            this.values.add(value);
+        } else {
+            this.values.delete(value);
+        }
+    }
 }
 
 class FakeElement {
@@ -41,6 +49,7 @@ class FakeElement {
     public value = '';
     public type = '';
     public textContent = '';
+    public rect = { top: 120 };
 
     public constructor(
         private readonly tagName: string,
@@ -92,7 +101,24 @@ class FakeElement {
     }
 
     public matches(selector: string): boolean {
-        return selector.split(',').some(part => this.matchesSimpleSelector(part.trim()));
+        return selector.split(',').some(part => {
+            const pieces = part.trim().split(/\s+/);
+            if (!this.matchesSimpleSelector(pieces.pop() ?? '')) {
+                return false;
+            }
+            let ancestor = this.parent;
+            while (pieces.length > 0) {
+                const expected = pieces.pop() ?? '';
+                while (ancestor && !ancestor.matchesSimpleSelector(expected)) {
+                    ancestor = ancestor.parent;
+                }
+                if (!ancestor) {
+                    return false;
+                }
+                ancestor = ancestor.parent;
+            }
+            return true;
+        });
     }
 
     public closest(selector: string): FakeElement | null {
@@ -131,6 +157,10 @@ class FakeElement {
         // The browser focuses the input; no-op for this DOM test double.
     }
 
+    public getBoundingClientRect(): typeof this.rect {
+        return this.rect;
+    }
+
     public get dataset(): Record<string, string> {
         return Object.fromEntries(Object.entries(this.attributes)
             .filter(([name]) => name.startsWith('data-'))
@@ -143,8 +173,8 @@ class FakeElement {
         if (checked) {
             value = value.slice(0, -':checked'.length);
         }
-        const classMatch = /\.([\w-]+)/.exec(value);
-        if (classMatch && !this.classList.contains(classMatch[1])) {
+        const classMatches = [...value.matchAll(/\.([\w-]+)/g)];
+        if (classMatches.some(match => !this.classList.contains(match[1]))) {
             return false;
         }
         const tagMatch = /^([a-z]+)/i.exec(value);
@@ -158,7 +188,7 @@ class FakeElement {
                 return false;
             }
         }
-        return (!checked || this.checked) && Boolean(classMatch || tagMatch || value.includes('['));
+        return (!checked || this.checked) && Boolean(classMatches.length || tagMatch || value.includes('['));
     }
 }
 
@@ -168,6 +198,14 @@ class FakeDocument extends FakeElement {
 
     public constructor() {
         super('#document');
+    }
+
+    public get body(): FakeDocument {
+        return this;
+    }
+
+    public get firstElementChild(): FakeElement | null {
+        return this.children[0] ?? null;
     }
 
     public addEventListener(type: string, listener: EventListener): void {
@@ -186,17 +224,25 @@ class FakeDocument extends FakeElement {
         }
         const content: { firstElementChild: FakeElement | null } = { firstElementChild: null };
         const parsedTemplates = this.parsedTemplates;
+        const updateActiveTab = (tab: string): void => {
+            this.querySelectorAll('.tab-button').forEach(button => button.classList.toggle('active', button.getAttribute('data-tab') === tab));
+            content.firstElementChild = this.firstElementChild;
+        };
         return {
             get innerHTML() { return ''; },
             set innerHTML(html: string) {
                 parsedTemplates.push(html);
                 const id = /data-patch-key="service:([^"]+)"/.exec(html)?.[1];
-                if (!id) {
+                if (id) {
+                    const card = new FakeElement('article', { 'data-patch-key': `service:${id}` });
+                    card.appendChild(new FakeElement('input', { 'data-field': 'expirationHours', 'data-persist-key': `service.${id}.expirationHours`, type: 'number' }));
+                    content.firstElementChild = card;
                     return;
                 }
-                const card = new FakeElement('article', { 'data-patch-key': `service:${id}` });
-                card.appendChild(new FakeElement('input', { 'data-field': 'expirationHours', 'data-persist-key': `service.${id}.expirationHours`, type: 'number' }));
-                content.firstElementChild = card;
+                const activeTab = /data-admin-update-tab="([^"]+)"/.exec(html)?.[1];
+                if (activeTab) {
+                    updateActiveTab(activeTab);
+                }
             },
             content,
         };
@@ -258,11 +304,12 @@ function createSearchDocument(): { document: FakeDocument; searchInput: FakeElem
     return { document, searchInput, rows, items, emptySearch, indicator };
 }
 
-function runSearchScript(document: FakeDocument, initialState: Record<string, unknown> = {}): { messages: unknown[]; dispatchMessage: (data: unknown) => void } {
+function runSearchScript(document: FakeDocument, initialState: Record<string, unknown> = {}): { messages: unknown[]; dispatchMessage: (data: unknown) => void; scrolls: number[]; getState: () => Record<string, unknown> } {
     let state = initialState;
     const messages: unknown[] = [];
+    const scrolls: number[] = [];
     const windowListeners: Array<(event: { data: unknown }) => void> = [];
-    const window = { addEventListener: (type: string, listener: (event: { data: unknown }) => void): void => {
+    const window = { scrollY: 0, scrollTo: (_x: number, y: number): void => { scrolls.push(y); }, addEventListener: (type: string, listener: (event: { data: unknown }) => void): void => {
         if (type === 'message') {
             windowListeners.push(listener);
         }
@@ -276,7 +323,7 @@ function runSearchScript(document: FakeDocument, initialState: Record<string, un
         document,
         window,
     });
-    return { messages, dispatchMessage: data => windowListeners.forEach(listener => listener({ data })) };
+    return { messages, dispatchMessage: data => windowListeners.forEach(listener => listener({ data })), scrolls, getState: () => state };
 }
 
 describe('Admin Webview search', () => {
@@ -484,6 +531,51 @@ describe('Admin Webview search', () => {
             ...metadata, status: 'stopped', html: '<article data-patch-key="service:one" data-version="stopped"></article>',
         }] });
         expect(document.parsedTemplates.at(-1)).toContain('data-version="stopped"');
+    });
+
+    it('returns from PVC to the clicked container card after asynchronous paged loading', () => {
+        const createContainerList = () => {
+            const { document, items, rows } = createSearchDocument();
+            rows.forEach(row => items.removeChild(row));
+            const panel = document.querySelector('[data-tab-panel]');
+            const controls = document.querySelector('[data-list-controls]');
+            controls?.setAttribute('data-list-kind', 'containers');
+            const source = new FakeElement('script', { 'data-container-data': '' });
+            source.textContent = JSON.stringify([{ id: 'target', searchText: 'target', status: 'running', type: 'testagent_cloud', service_id: 'target', user_id: 'user', created_at: '2026' }]);
+            const containerTab = new FakeElement('button', { class: 'tab-button active', 'data-action': 'tab', 'data-tab': 'containers' });
+            const volumeTab = new FakeElement('button', { class: 'tab-button', 'data-action': 'tab', 'data-tab': 'volume' });
+            const pvcCard = new FakeElement('article', { 'data-patch-key': 'service:target' });
+            pvcCard.rect = { top: 120 };
+            const pvcButton = new FakeElement('button', { 'data-action': 'openContainerVolume', 'data-service-id': 'target', 'data-user-id': 'user' });
+            pvcCard.appendChild(pvcButton);
+            items.appendChild(pvcCard);
+            panel?.appendChild(containerTab);
+            panel?.appendChild(volumeTab);
+            panel?.appendChild(source);
+            return { document, items, containerTab, pvcButton, runtime: runSearchScript(document) };
+        };
+
+        const returned = createContainerList();
+        returned.runtime.dispatchMessage({ command: 'adminUpdate', html: '<main data-admin-update-tab="containers"></main>' });
+        returned.document.dispatch('click', returned.pvcButton);
+        expect(returned.runtime.messages).toContainEqual(expect.objectContaining({ command: 'openContainerVolume', serviceId: 'target', userId: 'user' }));
+        returned.runtime.dispatchMessage({ command: 'adminUpdate', html: '<main data-admin-update-tab="volume"></main>' });
+        expect(returned.document.querySelector('.tab-button.active')?.getAttribute('data-tab')).toBe('volume');
+        [...returned.items.children].forEach(card => returned.items.removeChild(card));
+        const volumeAction = returned.runtime.messages.find(message => (message as { command?: string }).command === 'openContainerVolume') as { requestId: string };
+        returned.runtime.dispatchMessage({ command: 'operationComplete', action: 'openContainerVolume', requestId: volumeAction.requestId, succeeded: true });
+        returned.document.dispatch('click', returned.containerTab);
+        returned.runtime.dispatchMessage({ command: 'adminUpdate', html: '<main data-admin-update-tab="containers"></main>' });
+        expect(returned.document.querySelector('.tab-button.active')?.getAttribute('data-tab')).toBe('containers');
+
+        const request = returned.runtime.messages.filter(message => (message as { command?: string }).command === 'containerCards').at(-1) as { requestId: string };
+        expect(returned.runtime.scrolls).toEqual([]);
+        returned.runtime.dispatchMessage({ command: 'containerCards', requestId: request.requestId, records: [{
+            id: 'target', searchText: 'target', status: 'running', type: 'testagent_cloud', service_id: 'target', user_id: 'user', created_at: '2026',
+            html: '<article data-patch-key="service:target"></article>',
+        }] });
+        expect(returned.runtime.scrolls).toEqual([0]);
+        expect(returned.items.children).toHaveLength(1);
     });
 
     it('does not recreate or request visible cards when an off-page record changes', () => {
