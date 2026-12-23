@@ -35,8 +35,8 @@ export interface ContainerInitializationResult {
 
 export interface ContainerInitializationPollerOptions {
     userApi?: ContainerInitializationStatusReader;
-    gitApi: Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>
-        & Partial<Pick<GitRestApi, 'reportGitFailure'>>;
+    gitApi: Pick<GitRestApi, 'getGitState' | 'getGitStateV2' | 'submitGitCredential' | 'reportUserCancelled'
+        | 'reportGitFailureV2' | 'reportUserCancelledV2'> & Partial<Pick<GitRestApi, 'reportGitFailure'>>;
     runGitClone?: (container: ContainerInitializationStatusResponse, signal?: AbortSignal) => Promise<void>;
     statusSyncInterval?: number;
     maxAttempts?: number;
@@ -176,6 +176,7 @@ export class ContainerInitializationPoller {
         let serverInitializationSucceeded = false;
         let pluginFailureReportAttempted = false;
         let reportFailureStatus: GitFailureStatus | undefined;
+        let mode: 'unselected' | 'v1' | 'v2' = 'unselected';
         const gitCloneController = new AbortController();
         const gitCloneSignal = gitCloneController.signal;
         const statusReader = input.statusReader ?? this.userApi;
@@ -220,7 +221,7 @@ export class ContainerInitializationPoller {
                 if (finalGitStatus && finalGitStatus !== 'pending' && finalGitStatus !== 'initialized') {
                     throw this.failure('failed_unexpected_state', `服务 "${input.serviceId}" 返回了无法识别的码云状态\n请联系支持团队解决`);
                 }
-                if (normalStatus === 'running' && finalGitStatus === 'initialized') {
+                if (mode === 'v1' && normalStatus === 'running' && finalGitStatus === 'initialized') {
                     serverInitializationSucceeded = true;
                     const cloneResult = await this.waitForGitClone(gitClonePromise, input);
                     if (gitCloneFailed || cloneResult.error !== undefined) {
@@ -235,10 +236,21 @@ export class ContainerInitializationPoller {
                     };
                 }
 
-                if (normalStatus === 'pending' || !finalGitStatus || finalGitStatus === 'pending') {
+                if (mode !== 'v1' || normalStatus === 'pending' || !finalGitStatus || finalGitStatus === 'pending') {
                     let gitStatus: string;
                     try {
-                        gitStatus = normalizeGitStatus((await this.gitApi.getGitState(input.serviceId, input.operatorUserId)).git_status);
+                        if (mode !== 'v1') {
+                            const selectingMode = mode === 'unselected';
+                            gitStatus = normalizeGitStatus((await this.gitApi.getGitStateV2(input.serviceId, input.operatorUserId)).git_status);
+                            if (selectingMode && gitStatus === 'legacy_clone') {
+                                mode = 'v1';
+                                gitStatus = normalizeGitStatus((await this.gitApi.getGitState(input.serviceId, input.operatorUserId)).git_status);
+                            } else if (selectingMode) {
+                                mode = 'v2';
+                            }
+                        } else {
+                            gitStatus = normalizeGitStatus((await this.gitApi.getGitState(input.serviceId, input.operatorUserId)).git_status);
+                        }
                     } catch (error) {
                         if (attempt >= this.maxAttempts) {
                             throw this.maxAttemptsError(input, error);
@@ -258,7 +270,12 @@ export class ContainerInitializationPoller {
                     if (gitCloneFailed) {
                         throw this.failure('git_clone_execution_failed', `服务 "${input.serviceId}" 的码云初始化脚本执行失败`, gitCloneError);
                     }
-                    if (gitStatus === 'waiting' && !gitClonePromise) {
+                    if (gitStatus === 'initialized' && mode === 'v2') {
+                        if (normalStatus === 'running' && finalGitStatus === 'initialized') {
+                            serverInitializationSucceeded = true;
+                            return { serviceId: input.serviceId, operatorUserId: input.operatorUserId, container, gitStatus: 'initialized', attempts: attempt };
+                        }
+                    } else if (gitStatus === 'waiting' && mode === 'v1' && !gitClonePromise) {
                         if (!this.runGitClone) {
                             throw this.failure('git_clone_runner_missing', `服务 "${input.serviceId}" 缺少码云初始化脚本执行器`);
                         }
@@ -274,7 +291,7 @@ export class ContainerInitializationPoller {
                             });
                     }
 
-                    if (!gitClonePromise && !gitStatus.startsWith('failed_') && gitStatus !== 'waiting') {
+                    if (mode === 'v1' && !gitClonePromise && !gitStatus.startsWith('failed_') && gitStatus !== 'waiting') {
                         throw this.failure('failed_unexpected_state', `服务 "${input.serviceId}" 在码云初始化脚本启动前返回了异常状态`);
                     }
                     if (gitStatus === 'credential_required' || gitStatus === 'credential_rejected') {
@@ -286,7 +303,7 @@ export class ContainerInitializationPoller {
                         this.throwIfCancelled(input);
                         if (credential === undefined) {
                             reportFailureStatus = 'failed_user_cancelled';
-                            await this.reportUserCancelled(input);
+                            await this.reportUserCancelled(input, mode);
                             pluginFailureReportAttempted = true;
                             throw this.failure('failed_user_cancelled', `服务 "${input.serviceId}" 码云凭证输入已取消`);
                         }
@@ -317,7 +334,11 @@ export class ContainerInitializationPoller {
                 reportFailureStatus ??= getInitializationFailureReportStatus(error);
                 if (reportFailureStatus) {
                     try {
-                        await this.gitApi.reportGitFailure?.(input.serviceId, input.operatorUserId, reportFailureStatus);
+                        if (mode === 'v2') {
+                            await this.gitApi.reportGitFailureV2(input.serviceId, input.operatorUserId, reportFailureStatus);
+                        } else if (mode === 'v1') {
+                            await this.gitApi.reportGitFailure?.(input.serviceId, input.operatorUserId, reportFailureStatus);
+                        }
                     } catch {
                         // Keep the original initialization error if the final status cannot be reported.
                     }
@@ -342,9 +363,15 @@ export class ContainerInitializationPoller {
         return result;
     }
 
-    private async reportUserCancelled(input: ContainerInitializationInput): Promise<void> {
+    private async reportUserCancelled(input: ContainerInitializationInput, mode: 'unselected' | 'v1' | 'v2'): Promise<void> {
         try {
-            await this.gitApi.reportUserCancelled(input.serviceId, input.operatorUserId);
+            if (mode === 'v2') {
+                await this.gitApi.reportUserCancelledV2(input.serviceId, input.operatorUserId);
+            } else if (mode === 'v1') {
+                await this.gitApi.reportUserCancelled(input.serviceId, input.operatorUserId);
+            } else {
+                throw new Error('Git protocol has not been selected');
+            }
         } catch {
             // Cancellation remains the user-visible outcome even if the report request fails.
         }

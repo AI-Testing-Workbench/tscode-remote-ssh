@@ -28,6 +28,7 @@ import {
     GitFailureStatus,
     GitReportResponse,
     GitStateResponse,
+    GitStateV2Response,
     GiteeUrlsResponse,
     HistoryRecordResponse,
     ImageDeleteRequest,
@@ -171,9 +172,12 @@ export interface UserRestApi {
 
 export interface GitRestApi {
     getGitState(serviceId: string, operatorUserId: string): Promise<GitStateResponse>;
+    getGitStateV2(serviceId: string, operatorUserId: string): Promise<GitStateV2Response>;
     submitGitCredential(serviceId: string, operatorUserId: string, request: GitCredentialSubmitRequest): Promise<void>;
     reportGitFailure(serviceId: string, operatorUserId: string, status: GitFailureStatus): Promise<GitReportResponse>;
     reportUserCancelled(serviceId: string, operatorUserId: string): Promise<GitReportResponse>;
+    reportGitFailureV2(serviceId: string, operatorUserId: string, status: GitFailureStatus): Promise<GitReportResponse>;
+    reportUserCancelledV2(serviceId: string, operatorUserId: string): Promise<GitReportResponse>;
 }
 
 export interface AdminRestApi {
@@ -398,11 +402,11 @@ export class RestClient {
             deleteContainer: serviceId => this.requestNoContent('POST', this.actionPath('/user/containers', serviceId, 'delete'), { timeoutMs: DEFAULT_LIFECYCLE_TIMEOUT_MS }),
         };
 
-        const reportGitFailure = (serviceId: string, operatorUserId: string, status: GitFailureStatus) => this.requestJson<GitReportResponse>(
+        const reportGitFailure = (serviceId: string, operatorUserId: string, status: GitFailureStatus, version: 1 | 2 = 1) => this.requestJson<GitReportResponse>(
             'POST',
-            this.gitPath(serviceId, 'report'),
+            this.gitPath(serviceId, 'report', version),
             {
-                headers: this.gitOperatorHeaders(operatorUserId),
+                headers: { ...this.gitOperatorHeaders(operatorUserId), 'X-Clone-Protocol': String(version) },
                 jsonBody: { git_status: status },
             },
         );
@@ -411,7 +415,12 @@ export class RestClient {
             getGitState: async (serviceId, operatorUserId) => this.requestJson<GitStateResponse>(
                 'GET',
                 this.gitPath(serviceId, 'state'),
-                { headers: this.gitOperatorHeaders(operatorUserId) },
+                { headers: { ...this.gitOperatorHeaders(operatorUserId), 'X-Clone-Protocol': '1' } },
+            ),
+            getGitStateV2: async (serviceId, operatorUserId) => this.requestJson<GitStateV2Response>(
+                'GET',
+                this.gitPath(serviceId, 'state', 2),
+                { headers: { ...this.gitOperatorHeaders(operatorUserId), 'X-Clone-Protocol': '2' } },
             ),
             submitGitCredential: async (serviceId, operatorUserId, request) => this.requestNoContent(
                 'POST',
@@ -420,6 +429,8 @@ export class RestClient {
             ),
             reportGitFailure,
             reportUserCancelled: (serviceId, operatorUserId) => reportGitFailure(serviceId, operatorUserId, 'failed_user_cancelled'),
+            reportGitFailureV2: (serviceId, operatorUserId, status) => reportGitFailure(serviceId, operatorUserId, status, 2),
+            reportUserCancelledV2: (serviceId, operatorUserId) => reportGitFailure(serviceId, operatorUserId, 'failed_user_cancelled', 2),
         };
 
         this.admin = {
@@ -743,8 +754,10 @@ export class RestClient {
         return `${prefix}/${encodeURIComponent(serviceId)}`;
     }
 
-    private gitPath(serviceId: string, resource: string): string {
-        return `/git/${encodeURIComponent(serviceId)}/${resource}`;
+    private gitPath(serviceId: string, resource: string, version: 1 | 2 = 1): string {
+        return version === 1
+            ? `/git/${encodeURIComponent(serviceId)}/${resource}`
+            : `/git/v2/${encodeURIComponent(serviceId)}/${resource}`;
     }
 
     private gitOperatorHeaders(operatorUserId: string): Record<string, string> {

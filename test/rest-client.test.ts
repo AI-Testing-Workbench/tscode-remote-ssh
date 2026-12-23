@@ -922,14 +922,24 @@ describe('RestClient', () => {
             .resolves.toEqual({ git_status: 'credential_required' });
         await expect(client.git.reportGitFailure('service/id', 'user-1', 'failed_initialize'))
             .resolves.toEqual({ git_status: 'credential_required' });
+        await expect(client.git.getGitStateV2('service/id', 'user-1'))
+            .resolves.toEqual({ git_status: 'credential_required' });
+        await expect(client.git.reportUserCancelledV2('service/id', 'user-1'))
+            .resolves.toEqual({ git_status: 'credential_required' });
+        await expect(client.git.reportGitFailureV2('service/id', 'user-1', 'failed_initialize'))
+            .resolves.toEqual({ git_status: 'credential_required' });
 
         expect(requests.map(request => `${request.method} ${request.url.pathname}`)).toEqual([
             'GET /git/service%2Fid/state',
             'POST /git/service%2Fid/credential',
             'POST /git/service%2Fid/report',
             'POST /git/service%2Fid/report',
+            'GET /git/v2/service%2Fid/state',
+            'POST /git/v2/service%2Fid/report',
+            'POST /git/v2/service%2Fid/report',
         ]);
         expect(requests.every(request => request.headers[ADMIN_OPERATOR_USER_ID_HEADER] === 'user-1')).toBe(true);
+        expect(requests.map(request => request.headers['X-Clone-Protocol'])).toEqual(['1', undefined, '1', '1', '2', '2', '2']);
         expect(readJsonBody(requests[1])).toEqual({
             type: 'password',
             git_username: 'git-user',
@@ -953,6 +963,15 @@ describe('RestClient', () => {
             git_password: 'secret-token',
             persist: true,
         })).resolves.toBeUndefined();
+    });
+
+    it('keeps legacy_clone isolated to the V2 state response type', async () => {
+        const { requests, transport } = createTransport(jsonResponse(200, { git_status: 'legacy_clone' }));
+        const client = new RestClient('https://api.example.test', { transport });
+
+        await expect(client.git.getGitStateV2('service-1', 'user-1')).resolves.toEqual({ git_status: 'legacy_clone' });
+        expect(requests[0].url.pathname).toBe('/git/v2/service-1/state');
+        expect(requests[0].headers['X-Clone-Protocol']).toBe('2');
     });
 
     it('rejects missing 码云 operator IDs before sending a request', async () => {

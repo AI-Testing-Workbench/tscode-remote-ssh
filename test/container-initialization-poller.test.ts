@@ -1,10 +1,103 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ContainerStatusResponse, GitCredentialSubmitRequest, GitStateResponse } from '../src/api/models';
 import { ContainerInitializationPoller } from '../src/containerInitializationPoller';
-import { RestClientError, type GitRestApi, type UserRestApi } from '../src/api/restClient';
+import { RestClientError, type UserRestApi } from '../src/api/restClient';
 import { promptForGitCredentials } from '../src/gitCredentialPrompt';
 
 describe('ContainerInitializationPoller', () => {
+    it('uses V2 states without SSH and waits for the container to be running', async () => {
+        const userApi = {
+            getContainer: vi.fn()
+                .mockResolvedValueOnce(containerStatus('starting', 'pending'))
+                .mockResolvedValueOnce(containerStatus('running', 'initialized')),
+        } as Pick<UserRestApi, 'getContainer'>;
+        const gitApi = {
+            ...legacyGitApi(),
+            getGitState: vi.fn(),
+            getGitStateV2: vi.fn()
+                .mockResolvedValueOnce({ git_status: 'processing' })
+                .mockResolvedValueOnce({ git_status: 'initialized' }),
+            submitGitCredential: vi.fn(),
+            reportUserCancelled: vi.fn(),
+            reportGitFailureV2: vi.fn(),
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
+        const runGitClone = vi.fn();
+        const poller = new ContainerInitializationPoller({ userApi, gitApi, runGitClone, sleep: vi.fn(async () => undefined) });
+
+        await expect(poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' }))
+            .resolves.toMatchObject({ gitStatus: 'initialized', attempts: 2 });
+        expect(gitApi.getGitStateV2).toHaveBeenCalledTimes(2);
+        expect(gitApi.getGitState).not.toHaveBeenCalled();
+        expect(runGitClone).not.toHaveBeenCalled();
+    });
+
+    it('switches to the original V1 clone flow only after legacy_clone', async () => {
+        const userApi = {
+            getContainer: vi.fn()
+                .mockResolvedValueOnce(containerStatus('running', 'pending'))
+                .mockResolvedValueOnce(containerStatus('running', 'initialized')),
+        } as Pick<UserRestApi, 'getContainer'>;
+        const gitApi = {
+            ...legacyGitApi(),
+            getGitStateV2: vi.fn(async () => ({ git_status: 'legacy_clone' })),
+            getGitState: vi.fn(async () => ({ git_status: 'waiting' })),
+            submitGitCredential: vi.fn(),
+            reportUserCancelled: vi.fn(),
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
+        const runGitClone = vi.fn(async () => undefined);
+        const poller = new ContainerInitializationPoller({ userApi, gitApi, runGitClone, sleep: vi.fn(async () => undefined) });
+
+        await expect(poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' }))
+            .resolves.toMatchObject({ gitStatus: 'initialized' });
+        expect(gitApi.getGitStateV2).toHaveBeenCalledOnce();
+        expect(gitApi.getGitState).toHaveBeenCalledOnce();
+        expect(runGitClone).toHaveBeenCalledOnce();
+    });
+
+    it('keeps V2 waiting away from SSH and treats later legacy_clone as invalid', async () => {
+        const userApi = {
+            getContainer: vi.fn(async () => containerStatus('running', 'pending')),
+        } as Pick<UserRestApi, 'getContainer'>;
+        const gitApi = {
+            ...legacyGitApi(),
+            getGitStateV2: vi.fn()
+                .mockResolvedValueOnce({ git_status: 'waiting' })
+                .mockResolvedValueOnce({ git_status: 'legacy_clone' }),
+            getGitState: vi.fn(async () => ({ git_status: 'waiting' })),
+            submitGitCredential: vi.fn(),
+            reportUserCancelled: vi.fn(),
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
+        const runGitClone = vi.fn();
+        const poller = new ContainerInitializationPoller({ userApi, gitApi, runGitClone, maxAttempts: 2, sleep: vi.fn(async () => undefined) });
+
+        await expect(poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' }))
+            .rejects.toMatchObject({ code: 'failed_unexpected_state' });
+        expect(gitApi.getGitState).not.toHaveBeenCalled();
+        expect(runGitClone).not.toHaveBeenCalled();
+    });
+
+    it('reports V2 credential cancellation through the V2 endpoint', async () => {
+        const userApi = { getContainer: vi.fn(async () => containerStatus('running', 'pending')) } as Pick<UserRestApi, 'getContainer'>;
+        const gitApi = {
+            ...legacyGitApi(),
+            getGitStateV2: vi.fn(async () => ({ git_status: 'credential_required' })),
+            getGitState: vi.fn(),
+            submitGitCredential: vi.fn(),
+            reportUserCancelled: vi.fn(),
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
+        const poller = new ContainerInitializationPoller({
+            userApi,
+            gitApi,
+            credentialPrompt: vi.fn(async () => undefined),
+            sleep: vi.fn(async () => undefined),
+        });
+
+        await expect(poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' }))
+            .rejects.toMatchObject({ code: 'failed_user_cancelled' });
+        expect(gitApi.reportUserCancelledV2).toHaveBeenCalledOnce();
+        expect(gitApi.reportUserCancelled).not.toHaveBeenCalled();
+    });
+
     it('完整验证服务从创建中到运行中的码云初始化流程', async () => {
         const statuses = [
             containerStatus('pending', undefined),
@@ -28,6 +121,7 @@ describe('ContainerInitializationPoller', () => {
             }),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(async () => {
                 calls.push('git');
                 return gitStates.shift()!;
@@ -36,7 +130,7 @@ describe('ContainerInitializationPoller', () => {
                 calls.push('credential');
             }),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const credential = credentialRequest();
         const poller = new ContainerInitializationPoller({
             userApi,
@@ -75,6 +169,7 @@ describe('ContainerInitializationPoller', () => {
                 .mockResolvedValueOnce(containerStatus('running', 'initialized')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn()
                 .mockResolvedValueOnce({ git_status: 'waiting' })
                 .mockResolvedValueOnce({ git_status: 'credential_required' })
@@ -82,7 +177,7 @@ describe('ContainerInitializationPoller', () => {
                 .mockResolvedValueOnce({ git_status: 'initialized' }),
             submitGitCredential: vi.fn(async () => undefined),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const prompt = vi.fn()
             .mockResolvedValueOnce(credentialRequest('first'))
             .mockResolvedValueOnce(credentialRequest('second'));
@@ -113,13 +208,14 @@ describe('ContainerInitializationPoller', () => {
                 .mockImplementationOnce(async () => containerStatus('running', 'initialized')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(async () => {
                 calls.push('git-poll');
                 return { git_status: 'waiting' };
             }),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const runGitClone = vi.fn(() => {
             calls.push('clone-start');
             return new Promise<void>(resolve => { finishClone = resolve; });
@@ -155,10 +251,11 @@ describe('ContainerInitializationPoller', () => {
                 .mockResolvedValueOnce(containerStatus('running', 'initialized')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(async () => ({ git_status: 'waiting' })),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const poller = new ContainerInitializationPoller({
             userApi,
             gitApi,
@@ -181,13 +278,14 @@ describe('ContainerInitializationPoller', () => {
             getContainer: vi.fn(async () => containerStatus('pending', 'pending')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn()
                 .mockResolvedValueOnce({ git_status: 'waiting' })
                 .mockResolvedValueOnce({ git_status: 'failed_git' }),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
             reportGitFailure: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled' | 'reportGitFailure'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const poller = new ContainerInitializationPoller({
             userApi,
             gitApi,
@@ -208,11 +306,12 @@ describe('ContainerInitializationPoller', () => {
             getContainer: vi.fn(async () => containerStatus('pending', 'pending')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(async () => ({ git_status: 'waiting' })),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
             reportGitFailure: vi.fn(async (_serviceId: string, _userId: string, status: string) => ({ git_status: status })),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled' | 'reportGitFailure'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const poller = new ContainerInitializationPoller({
             userApi,
             gitApi,
@@ -235,10 +334,11 @@ describe('ContainerInitializationPoller', () => {
             getContainer: vi.fn(async () => containerStatus('pending', 'pending')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(async () => ({ git_status: 'waiting' })),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const poller = new ContainerInitializationPoller({
             userApi,
             gitApi,
@@ -265,12 +365,13 @@ describe('ContainerInitializationPoller', () => {
             getContainer: vi.fn(async () => containerStatus('pending', 'pending')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn()
                 .mockResolvedValueOnce({ git_status: 'waiting' })
                 .mockResolvedValue({ git_status: 'credential_required' }),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(async () => undefined),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const poller = new ContainerInitializationPoller({
             userApi,
             gitApi,
@@ -293,12 +394,13 @@ describe('ContainerInitializationPoller', () => {
             getContainer: vi.fn(async () => containerStatus('pending', 'pending')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn()
                 .mockResolvedValueOnce({ git_status: 'waiting' })
                 .mockResolvedValue({ git_status: 'credential_required' }),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(async () => undefined),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const showInputBox = vi.fn()
             .mockResolvedValueOnce('user')
             .mockResolvedValueOnce('')
@@ -341,13 +443,14 @@ describe('ContainerInitializationPoller', () => {
                 .mockResolvedValueOnce(containerStatus('running', 'initialized')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn()
                 .mockRejectedValueOnce(new Error('temporary 码云 failure'))
                 .mockResolvedValueOnce({ git_status: 'waiting' })
                 .mockResolvedValueOnce({ git_status: 'initialized' }),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const sleep = vi.fn(async () => undefined);
         const runGitClone = vi.fn(async () => undefined);
         const poller = new ContainerInitializationPoller({ userApi, gitApi, runGitClone, sleep });
@@ -377,10 +480,11 @@ describe('ContainerInitializationPoller', () => {
                     .mockResolvedValueOnce(containerStatus('running', 'initialized')),
             } as Pick<UserRestApi, 'getContainer'>;
             const gitApi = {
+                ...legacyGitApi(),
                 getGitState: vi.fn(async () => ({ git_status: 'waiting' })),
                 submitGitCredential: vi.fn(),
                 reportUserCancelled: vi.fn(),
-            } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+            } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
             const poller = new ContainerInitializationPoller({
                 userApi,
                 gitApi,
@@ -401,10 +505,11 @@ describe('ContainerInitializationPoller', () => {
             getContainer: vi.fn(async () => containerStatus('running', 'pending')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(async () => ({ git_status: 'unknown_status' as never })),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const poller = new ContainerInitializationPoller({ userApi, gitApi, sleep: vi.fn(async () => undefined) });
 
         await expect(poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' }))
@@ -418,10 +523,11 @@ describe('ContainerInitializationPoller', () => {
             getContainer: vi.fn(async () => containerStatus('running', 'pending')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(async () => ({ git_status: 'failed_git' })),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const poller = new ContainerInitializationPoller({ userApi, gitApi, sleep: vi.fn(async () => undefined) });
 
         await expect(poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' }))
@@ -446,10 +552,11 @@ describe('ContainerInitializationPoller', () => {
             getContainer: vi.fn(async () => containerStatus('failed', 'failed_initialize')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const poller = new ContainerInitializationPoller({ userApi, gitApi, sleep: vi.fn(async () => undefined) });
 
         await expect(poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' }))
@@ -467,10 +574,11 @@ describe('ContainerInitializationPoller', () => {
                 .mockResolvedValueOnce(containerStatus('running', 'initialized')),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(async () => ({ git_status: 'waiting' })),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const poller = new ContainerInitializationPoller({
             userApi,
             gitApi,
@@ -488,6 +596,33 @@ describe('ContainerInitializationPoller', () => {
         await expect(first).resolves.toMatchObject({ gitStatus: 'initialized' });
     });
 
+    it('selects V1 after a failed initial V2 request is retried as legacy_clone', async () => {
+        const userApi = {
+            getContainer: vi.fn()
+                .mockResolvedValueOnce(containerStatus('pending', 'pending'))
+                .mockResolvedValueOnce(containerStatus('pending', 'pending'))
+                .mockResolvedValue(containerStatus('running', 'initialized')),
+        };
+        const gitApi = {
+            ...legacyGitApi(),
+            getGitStateV2: vi.fn().mockRejectedValueOnce(new Error('temporary failure'))
+                .mockResolvedValue({ git_status: 'legacy_clone' }),
+            getGitState: vi.fn(async () => ({ git_status: 'waiting' as const })),
+            submitGitCredential: vi.fn(),
+            reportUserCancelled: vi.fn(),
+        };
+        const runGitClone = vi.fn(async () => undefined);
+        const poller = new ContainerInitializationPoller({
+            userApi, gitApi, runGitClone, sleep: vi.fn(async () => undefined), maxAttempts: 3,
+        });
+
+        await expect(poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' }))
+            .resolves.toMatchObject({ gitStatus: 'initialized' });
+        expect(gitApi.getGitStateV2).toHaveBeenCalledTimes(2);
+        expect(gitApi.getGitState).toHaveBeenCalledOnce();
+        expect(runGitClone).toHaveBeenCalledOnce();
+    });
+
     it('stops a cancelled creation before querying 码云 or opening credentials', async () => {
         const controller = new AbortController();
         let resolveStatus: ((value: ContainerStatusResponse) => void) | undefined;
@@ -497,10 +632,11 @@ describe('ContainerInitializationPoller', () => {
             })),
         } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const prompt = vi.fn();
         const poller = new ContainerInitializationPoller({
             userApi,
@@ -525,10 +661,11 @@ describe('ContainerInitializationPoller', () => {
     it('rejects missing creation identifiers before making API calls', async () => {
         const userApi = { getContainer: vi.fn() } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
+            ...legacyGitApi(),
             getGitState: vi.fn(),
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(),
-        } as unknown as Pick<GitRestApi, 'getGitState' | 'submitGitCredential' | 'reportUserCancelled'>;
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
         const poller = new ContainerInitializationPoller({ userApi, gitApi });
 
         await expect(poller.initialize({ serviceId: '', operatorUserId: 'user-1' }))
@@ -550,6 +687,14 @@ function containerStatus(status: string, git_fin_status: string | undefined): Co
         task_type: null,
         ...(git_fin_status === undefined ? {} : { git_fin_status }),
         endpoint: '127.0.0.1:2222',
+    };
+}
+
+function legacyGitApi() {
+    return {
+        getGitStateV2: vi.fn(async () => ({ git_status: 'legacy_clone' })),
+        reportGitFailureV2: vi.fn(async () => ({ git_status: 'failed_initialize' as const })),
+        reportUserCancelledV2: vi.fn(async () => ({ git_status: 'failed_user_cancelled' as const })),
     };
 }
 

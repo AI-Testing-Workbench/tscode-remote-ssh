@@ -252,7 +252,7 @@ export function createPublicUserContainerApi(
         let result: CreateContainerResponse = created;
         let finalContainer: ContainerInitializationStatusResponse | undefined;
         if (initializationPoller) {
-            // The postCompleted callback is the handoff into the internal waiting/SSH/Git initialization flow.
+            // The postCompleted callback is the handoff into Git initialization.
             const initialization = await initializationPoller.initialize({
                 serviceId: created.service_id,
                 operatorUserId: userId,

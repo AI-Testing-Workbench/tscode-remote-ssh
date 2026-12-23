@@ -367,6 +367,12 @@ export interface GitStateResponse {
     git_status: GitStatus;
 }
 
+export type GitStateV2Status = GitStatus | 'legacy_clone';
+
+export interface GitStateV2Response {
+    git_status: GitStateV2Status;
+}
+
 export interface GitReportRequest {
     git_status: GitStatus;
 }

@@ -203,6 +203,43 @@ describe('public user container API', () => {
         );
     });
 
+    it('forwards skip_git without changing creation callback behavior', async () => {
+        const userApi = createUserApi();
+        vi.mocked(userApi.createContainer).mockResolvedValue({
+            service_id: 'service-replaced',
+            status: 'pending',
+        } as never);
+        const initializationPoller = {
+            initialize: vi.fn(async () => ({ container: containerStatus('service-replaced', 'running', 'initialized') })),
+        };
+        const postCompleted = vi.fn();
+        const gitInitialized = vi.fn();
+        const containerPrepared = vi.fn();
+        const api = createPublicUserContainerApi({
+            userIdProvider: { getCurrentUserId: vi.fn(async () => 'user-1') },
+            getSettings: () => settings('https://api.example.test'),
+            userApiFactory: () => userApi,
+            initializationPoller,
+        });
+
+        await api.createContainer({
+            plugin_id: 'example.plugin',
+            type: 'testagent_cloud',
+            skip_git: true,
+            callbacks: { postCompleted, gitInitialized, containerPrepared },
+        });
+
+        expect(userApi.createContainer).toHaveBeenCalledWith({
+            user_id: 'user-1',
+            type: 'testagent_cloud',
+            skip_git: true,
+        });
+        expect(postCompleted).toHaveBeenCalledOnce();
+        expect(initializationPoller.initialize).toHaveBeenCalledOnce();
+        expect(gitInitialized).toHaveBeenCalledOnce();
+        expect(containerPrepared).toHaveBeenCalledOnce();
+    });
+
     it('rejects evaluation type creation before contacting the service', async () => {
         const userApi = createUserApi();
         const api = createApi(userApi);
