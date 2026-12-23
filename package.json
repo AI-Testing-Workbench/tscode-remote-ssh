@@ -99,6 +99,12 @@
 		"configuration": {
 			"title": "TSCode Remote",
 			"properties": {
+				"tscode.remote.alwaysPromptForWindow": {
+					"type": "boolean",
+					"description": "开启后，始终询问在新窗口还是在当前窗口打开连接。",
+					"default": false,
+					"scope": "application"
+				},
 				"tscode.remote.backendApiUrl": {
 					"type": "string",
 					"description": "后端 云端沙箱 管理服务的 API 地址。",
