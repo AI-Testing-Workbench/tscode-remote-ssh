@@ -334,6 +334,7 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     giteeBranch: FakeElement;
     authorize: FakeElement;
     skipGit: FakeElement;
+    skipGitLabel: FakeElement;
     disableTestagentAutoStart: FakeElement;
     cpu: FakeElement;
     memory: FakeElement;
@@ -378,7 +379,9 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     const branchRow = new FakeElement('div', { class: 'form-row two-fields branch-row' });
     const giteeBranch = new FakeElement('input', { 'data-field': 'gitee_branch', 'data-gitee-dependent': '', 'data-persist-key': 'create.gitee_branch', type: 'text', disabled: '' });
     const authorize = new FakeElement('input', { 'data-field': 'authorize_general_account', 'data-gitee-dependent': '', 'data-persist-key': 'create.authorize_general_account', type: 'checkbox', disabled: '' });
+    const skipGitLabel = new FakeElement('label', { class: 'check-button form-check skip-git-check' });
     const skipGit = new FakeElement('input', { 'data-field': 'skip_git', 'data-persist-key': 'create.skip_git', type: 'checkbox' });
+    skipGitLabel.appendChild(skipGit);
     const disableTestagentAutoStart = new FakeElement('input', { 'data-field': 'disable_testagent_auto_start', 'data-persist-key': 'create.disable_testagent_auto_start', type: 'checkbox' });
     const cpu = new FakeElement('input', { 'data-field': 'cpu', 'data-persist-key': 'create.cpu', 'data-default-value': cpuDefault, type: 'number', value: cpuDefault });
     const memory = new FakeElement('input', { 'data-field': 'memory', 'data-persist-key': 'create.memory', 'data-default-value': memoryDefault, type: 'number', value: memoryDefault });
@@ -476,7 +479,7 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     form.appendChild(branchRow);
     form.appendChild(containerType);
     form.appendChild(taskFieldsRow);
-    form.appendChild(skipGit);
+    form.appendChild(skipGitLabel);
     form.appendChild(disableTestagentAutoStart);
     form.appendChild(cpu);
     form.appendChild(memory);
@@ -515,6 +518,7 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
         giteeBranch,
         authorize,
         skipGit,
+        skipGitLabel,
         disableTestagentAutoStart,
         cpu,
         memory,
@@ -974,16 +978,44 @@ describe('Admin Webview state', () => {
         expect(form.from.disabled).toBe(true);
         expect(form.giteeBranch.disabled).toBe(true);
         expect(form.authorize.disabled).toBe(true);
+        expect(form.skipGit.disabled).toBe(true);
+        expect(form.skipGit.checked).toBe(false);
+        expect(form.skipGitLabel.classList.contains('disabled')).toBe(true);
+        expect(runtime.getState()).toMatchObject({ fields: { 'create.skip_git': false } });
         expect(form.submitLabel.textContent).toBe('替换服务');
 
         form.replace.value = 'target-service-1';
         form.document.dispatch('input', form.replace);
+        form.document.dispatch('click', form.createButton);
+        const replaceMessage = runtime.messages.find(message => (message as { command?: string }).command === 'createContainer');
+        expect(replaceMessage).toMatchObject({ command: 'createContainer', giteeMode: 'replace', replace: 'target-service-1' });
+        expect(replaceMessage).not.toHaveProperty('skip_git');
+
         const restoredReplace = createFormDocument();
         runScript(restoredReplace.document, runtime.getState());
         expect(restoredReplace.giteeModeReplace.checked).toBe(true);
         expect(restoredReplace.replace.value).toBe('target-service-1');
         expect(restoredReplace.replace.disabled).toBe(false);
+        expect(restoredReplace.skipGit.disabled).toBe(true);
+        expect(restoredReplace.skipGit.checked).toBe(false);
+        expect(restoredReplace.skipGitLabel.classList.contains('disabled')).toBe(true);
         expect(restoredReplace.submitLabel.textContent).toBe('替换服务');
+
+        restoredReplace.giteeModeReplace.checked = false;
+        restoredReplace.giteeModeParts.checked = true;
+        restoredReplace.document.dispatch('change', restoredReplace.giteeModeParts);
+        expect(restoredReplace.skipGit.disabled).toBe(false);
+        expect(restoredReplace.skipGit.checked).toBe(false);
+        expect(restoredReplace.skipGitLabel.classList.contains('disabled')).toBe(false);
+
+        const staleReplace = createFormDocument();
+        const staleRuntime = runScript(staleReplace.document, {
+            fields: { 'create.giteeMode': 'replace', 'create.skip_git': true },
+        });
+        expect(staleReplace.giteeModeReplace.checked).toBe(true);
+        expect(staleReplace.skipGit.disabled).toBe(true);
+        expect(staleReplace.skipGit.checked).toBe(false);
+        expect(staleRuntime.getState()).toMatchObject({ fields: { 'create.skip_git': false } });
     });
 
     it('uses updated global limits for untouched defaults and preserves edited values', () => {

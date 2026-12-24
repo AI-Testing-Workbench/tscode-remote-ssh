@@ -1112,9 +1112,22 @@ const updateGiteeMode = () => {
         panel.querySelectorAll('[data-field]').forEach(field => { field.disabled = !active; });
     });
     const canSetGiteeOptions = selected === 'full' || selected === 'parts';
+    const isReplace = selected === 'replace';
     const submitLabel = document.querySelector('[data-create-submit-label]');
     if (submitLabel) submitLabel.textContent = selected === 'replace' ? '替换服务' : '创建容器';
     document.querySelectorAll('[data-gitee-dependent]').forEach(field => { field.disabled = !canSetGiteeOptions; });
+    const skipGit = document.querySelector('[data-field="skip_git"]');
+    const skipGitControl = document.querySelector('.skip-git-check');
+    const skipGitHint = document.querySelector('[data-skip-git-replace-hint]');
+    if (skipGit) {
+        skipGit.disabled = isReplace;
+        if (isReplace) {
+            skipGit.checked = false;
+            saveFormState(skipGit, false);
+        }
+    }
+    skipGitControl?.classList.toggle('disabled', isReplace);
+    if (skipGitHint) skipGitHint.hidden = !isReplace;
     const branchRow = document.querySelector('.branch-row');
     if (branchRow) {
         if (canSetGiteeOptions) branchRow.classList.remove('gitee-options-disabled');

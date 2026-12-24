@@ -2133,6 +2133,7 @@ describe('AdminPanel', () => {
             type: 'autotest_cloud',
             giteeMode: 'replace',
             replace: 'target-service-1',
+            skip_git: true,
             source_business_id: 'conflicting-business',
         });
 
@@ -2205,6 +2206,7 @@ describe('AdminPanel', () => {
             user_id: 'user-1',
             giteeMode: 'replace',
             replace: 'service-1',
+            skip_git: true,
             from: 'stale-source',
             gitee_full_url: 'not a repository url',
             gitee_user: 'stale-user',

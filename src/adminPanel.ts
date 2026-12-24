@@ -2109,7 +2109,7 @@ function toAdminCreateRequest(message: Record<string, unknown>): AdminCreateCont
     const request: AdminCreateContainerRequest = {
         user_id: requireText(message.user_id, '用户 ID 不能为空'),
         type,
-        skip_git: asBoolean(message.skip_git, false),
+        skip_git: false,
     };
     if (asBoolean(message.disable_testagent_auto_start, false)) {
         request.enable_testagent_auto_start = false;
@@ -2128,6 +2128,7 @@ function toAdminCreateRequest(message: Record<string, unknown>): AdminCreateCont
     } else if (message.giteeMode === 'parts' || message.giteeMode === undefined && hasSeparateGiteeFields) {
         giteeMode = 'parts';
     }
+    request.skip_git = giteeMode === 'replace' ? false : asBoolean(message.skip_git, false);
     if (giteeMode === 'replace') {
         request.replace = requireText(message.replace, '待替换服务 ID 不能为空');
     } else if (giteeMode === 'from') {

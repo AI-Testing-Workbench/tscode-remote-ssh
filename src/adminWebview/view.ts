@@ -1180,6 +1180,8 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 .check-button:hover { border-color: var(--primary); }
 .check-button.disabled { opacity: .55; cursor: not-allowed; }
 .check-button.disabled:hover { border-color: var(--outline); }
+.skip-git-replace-hint { color: var(--muted); font-size: 11px; }
+.skip-git-replace-hint[hidden] { display: none; }
 .form-card { margin-bottom: 18px; }
 .inline-form.collapsible-card { display: block; padding: 0; }
 .user-form-body { display: flex; align-items: end; gap: 12px; padding: 14px; border-top: 1px solid var(--outline); }
