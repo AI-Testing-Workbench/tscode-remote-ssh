@@ -2865,7 +2865,7 @@ describe('AdminPanel', () => {
         });
     });
 
-    it('waits for 码云 initialization after administrator container creation', async () => {
+    it('keeps create completion and refresh pending while allowing deletion during initialization', async () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
         const adminApi = createAdminApi();
@@ -2883,24 +2883,68 @@ describe('AdminPanel', () => {
             adminApiFactory: vi.fn(() => adminApi),
             initializationPoller,
         });
+        vscode.window.showWarningMessage.mockResolvedValue('业务删除');
 
         await adminPanel.open();
-        const creating = send(panel, {
+        await send(panel, {
             command: 'createContainer',
             user_id: 'user-5',
             giteeMode: 'none',
+            requestId: 'create-pending',
         });
         await vi.waitFor(() => expect(initializationPoller.initialize).toHaveBeenCalledOnce());
         expect(adminApi.listContainers).toHaveBeenCalledOnce();
+        expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+            command: 'operationComplete',
+            action: 'createContainer',
+            requestId: 'create-pending',
+        }));
+
+        await send(panel, { command: 'containerAction', serviceId: 'service-1', action: 'delete' });
+        expect(adminApi.deleteContainer).toHaveBeenCalledWith('service-1');
+        expect(adminApi.listContainers).toHaveBeenCalledTimes(2);
+        expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+            command: 'operationComplete',
+            action: 'createContainer',
+            requestId: 'create-pending',
+        }));
+
         resolveInitialization?.();
-        await creating;
+        await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith({
+            command: 'operationComplete',
+            action: 'createContainer',
+            requestId: 'create-pending',
+        }));
+        expect(adminApi.listContainers).toHaveBeenCalledTimes(3);
 
         expect(initializationPoller.initialize).toHaveBeenCalledWith(expect.objectContaining({
             serviceId: 'service-1',
             operatorUserId: 'user-5',
             statusReader: adminApi,
         }));
-        await vi.waitFor(() => expect(adminApi.listContainers).toHaveBeenCalledTimes(2));
+    });
+
+    it.each([
+        ['delete', '业务删除'],
+        ['permanent-delete', '永久删除'],
+    ] as const)('cancels pending initialization after confirming %s', async (action, confirmation) => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const initializationPoller = {
+            initialize: vi.fn(() => new Promise<void>(() => undefined)),
+            cancel: vi.fn(),
+        };
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi, initializationPoller });
+        vscode.window.showWarningMessage.mockResolvedValue(confirmation);
+
+        await adminPanel.open();
+        await send(panel, { command: 'createContainer', user_id: 'user-5', giteeMode: 'none' });
+        await vi.waitFor(() => expect(initializationPoller.initialize).toHaveBeenCalledOnce());
+        await send(panel, { command: 'containerAction', serviceId: 'service-1', action });
+
+        expect(initializationPoller.cancel).toHaveBeenCalledWith('service-1');
+        expect(action === 'delete' ? adminApi.deleteContainer : adminApi.permanentDeleteContainer).toHaveBeenCalledWith('service-1');
     });
 
     it('skips Git initialization and polling when skip_git is enabled', async () => {
@@ -2958,7 +3002,22 @@ describe('AdminPanel', () => {
         );
     });
 
-    it('does not refresh administrator data after 码云 initialization fails', async () => {
+    it('shows cancelled creation as an information notification', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const initializationPoller = {
+            initialize: vi.fn(async () => { throw new ContainerInitializationError('creation_cancelled', '当前创建流程已取消'); }),
+        };
+        const adminPanel = createPanel({ adminApiFactory: () => createAdminApi(), initializationPoller });
+
+        await adminPanel.open();
+        await send(panel, { command: 'createContainer', user_id: 'user-5', giteeMode: 'none' });
+        await vi.waitFor(() => expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('云端沙箱 服务创建已取消'));
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+        expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+    });
+
+    it('refreshes administrator data after creation even when 码云 initialization fails', async () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
         const adminApi = createAdminApi();
@@ -2979,7 +3038,7 @@ describe('AdminPanel', () => {
         });
 
         expect(initializationPoller.initialize).toHaveBeenCalledOnce();
-        expect(adminApi.listContainers).toHaveBeenCalledOnce();
+        expect(adminApi.listContainers).toHaveBeenCalledTimes(2);
         expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('码云初始化失败', '复制');
     });
 
@@ -3005,7 +3064,7 @@ describe('AdminPanel', () => {
             '服务 "service-1" 的 endpoint 无效，应为 IP:Port 格式：(空)',
             '复制',
         );
-        expect(adminApi.listContainers).toHaveBeenCalledOnce();
+        expect(adminApi.listContainers).toHaveBeenCalledTimes(2);
     });
 
     it('validates the final endpoint returned by initialization', async () => {

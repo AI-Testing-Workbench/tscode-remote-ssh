@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from './mocks/vscode';
 
-const { captureContainerSyncOptions } = vi.hoisted(() => ({
+const { captureContainerSyncOptions, captureSidebarOptions } = vi.hoisted(() => ({
     captureContainerSyncOptions: vi.fn(),
+    captureSidebarOptions: vi.fn(),
 }));
 
 vi.mock('../src/authResolver', () => ({
@@ -71,6 +72,10 @@ vi.mock('../src/sidebarView', () => ({
         }
     },
     SidebarViewProvider: class {
+        public constructor(options: unknown) {
+            captureSidebarOptions(options);
+        }
+
         public createContainerFromPrompt(): Promise<void> {
             return Promise.resolve();
         }
@@ -88,6 +93,7 @@ describe('extension activation API', () => {
         vscode.window.showErrorMessage.mockReset();
         vscode.window.showWarningMessage.mockReset();
         captureContainerSyncOptions.mockReset();
+        captureSidebarOptions.mockReset();
         vscode.resetConfiguration();
     });
 
@@ -115,6 +121,21 @@ describe('extension activation API', () => {
         ]);
         expect((exports as unknown as Record<string, unknown>).admin).toBeUndefined();
         expect((exports as unknown as Record<string, unknown>).getContainerIds).toBeUndefined();
+
+        deactivate();
+    });
+
+    it('shares initialization cancellation with the sidebar creation flow', async () => {
+        vscode.authentication.getSession.mockResolvedValue({
+            account: { id: 'user-1', label: 'Alice' },
+        });
+        const context = { subscriptions: [] } as unknown as Parameters<typeof activate>[0];
+
+        await activate(context);
+
+        expect(captureSidebarOptions).toHaveBeenCalledWith(expect.objectContaining({
+            creationCancellation: expect.objectContaining({ registerCreation: expect.any(Function) }),
+        }));
 
         deactivate();
     });
