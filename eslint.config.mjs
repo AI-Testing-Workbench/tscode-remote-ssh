@@ -19,6 +19,7 @@ export default defineConfig(
         '**/lib/',
         '**/*.d.ts',
         '**/*.js',
+        'work/**',
     ]),
     {
         plugins: {
