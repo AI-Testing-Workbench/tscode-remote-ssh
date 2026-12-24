@@ -41,6 +41,7 @@ import { parseGiteeRepositoryUrl as parseRepositoryUrl } from './giteeRepository
 import { renderAdminChromeContent, renderAdminContent, renderAdminPage, renderContainerMetadata, renderContainerRecord } from './adminWebview/view';
 import { ADMIN_DEFAULT_IMAGE_GROUPS, containerTypeOf } from './adminWebview/containerTypes';
 import { showCopyableErrorMessage } from './copyableErrorMessage';
+import { isContainerCreationCancelled, showContainerCreationCancelled } from './containerCreationNotifications';
 import type { AdminDataPivotState, AdminDefaultImage, AdminPanelState, AdminTab, AdminVolumeState } from './adminWebview/types';
 import {
     combineAbortSignals,
@@ -125,6 +126,7 @@ export class AdminPanel implements vscode.Disposable {
     private renderedAdminState: AdminPanelState | undefined;
     private webviewRevision = 0;
     private readonly activeRequestIds = new Set<string>();
+    private readonly deferredRequestIds = new Set<string>();
     private readonly initializationControllers = new Set<AbortController>();
     private volumeSession: FileBrowserBridgeSession | undefined;
     private volumeTargetPath: string | undefined;
@@ -226,6 +228,7 @@ export class AdminPanel implements vscode.Disposable {
         this.pendingVolumeOperationComplete = undefined;
         this.renderedAdminState = undefined;
         this.activeRequestIds.clear();
+        this.deferredRequestIds.clear();
         this.abortInitializations();
         this.messageQueue = Promise.resolve();
         this.selectedImageFile = undefined;
@@ -260,7 +263,7 @@ export class AdminPanel implements vscode.Disposable {
                 }
             })
             .finally(() => {
-                if (requestKey) {
+                if (requestKey && !this.deferredRequestIds.has(requestKey)) {
                     this.activeRequestIds.delete(requestKey);
                 }
             });
@@ -271,6 +274,8 @@ export class AdminPanel implements vscode.Disposable {
             return;
         }
         const requestId = getRequestId(message);
+        const requestKey = requestId ? `${generation}:${requestId}` : undefined;
+        let deferCompletion = false;
 
         switch (message.command) {
             case 'ready':
@@ -433,7 +438,13 @@ export class AdminPanel implements vscode.Disposable {
                 operationSucceeded = true;
                 return;
             }
-            const changed = await this.executeAction(adminApi, message, panel, generation);
+            const changed = await this.executeAction(adminApi, message, panel, generation, () => {
+                deferCompletion = true;
+                this.clearOperation(panel, generation);
+                if (requestKey) {
+                    this.deferredRequestIds.add(requestKey);
+                }
+            }, requestId);
             if (changed) {
                 await this.refresh(panel, generation, false, true);
             }
@@ -443,9 +454,11 @@ export class AdminPanel implements vscode.Disposable {
                 showAdminErrorMessage(error);
             }
         } finally {
-            this.flushPendingAdminUpdate(panel, generation);
-            this.completeOperation(panel, generation, message.command, requestId, message.command === 'openContainerVolume' ? operationSucceeded : undefined);
-            this.clearOperation(panel, generation);
+            if (!deferCompletion) {
+                this.flushPendingAdminUpdate(panel, generation);
+                this.completeOperation(panel, generation, message.command, requestId, message.command === 'openContainerVolume' ? operationSucceeded : undefined);
+                this.clearOperation(panel, generation);
+            }
         }
     }
 
@@ -678,6 +691,8 @@ export class AdminPanel implements vscode.Disposable {
         message: Record<string, unknown>,
         panel: vscode.WebviewPanel,
         generation: number,
+        deferCompletion?: () => void,
+        requestId?: string,
     ): Promise<boolean> {
         switch (message.command) {
             case 'uploadImage':
@@ -714,19 +729,50 @@ export class AdminPanel implements vscode.Disposable {
                     if (!request.replace && !request.skip_git && this.initializationPoller) {
                         const initializationController = new AbortController();
                         this.initializationControllers.add(initializationController);
-                        try {
-                            const initialization = await this.initializationPoller.initialize({
-                                serviceId: created.service_id,
-                                operatorUserId: request.user_id,
-                                endpoint: created.endpoint,
-                                statusReader: adminApi,
-                                signal: combineAbortSignals(this.initializationSignal, initializationController.signal),
-                            });
-                            const finalContainer = getInitializationResultContainer(initialization);
-                            endpoint = finalContainer ? finalContainer.endpoint : created.endpoint;
-                        } finally {
-                            this.initializationControllers.delete(initializationController);
-                        }
+                        const poller = this.initializationPoller;
+                        deferCompletion?.();
+                        void (async () => {
+                            try {
+                                const initialization = await poller.initialize({
+                                    serviceId: created.service_id,
+                                    operatorUserId: request.user_id,
+                                    endpoint: created.endpoint,
+                                    statusReader: adminApi,
+                                    signal: combineAbortSignals(this.initializationSignal, initializationController.signal),
+                                });
+                                const finalContainer = getInitializationResultContainer(initialization);
+                                endpoint = finalContainer ? finalContainer.endpoint : created.endpoint;
+                                if (!parseContainerEndpoint(endpoint, { allowDebugProxy: this.getSettings().debug })) {
+                                    throw new Error(`服务 "${created.service_id}" 的 endpoint 无效，应为 IP:Port 格式：${endpoint ?? '(空)'}`);
+                                }
+                            } catch (error) {
+                                if (this.isActive(panel, generation)) {
+                                    if (isContainerCreationCancelled(error)) {
+                                        showContainerCreationCancelled();
+                                    } else {
+                                        console.error('管理员面板操作失败', error);
+                                        showAdminErrorMessage(error);
+                                    }
+                                }
+                            } finally {
+                                this.initializationControllers.delete(initializationController);
+                                if (this.isActive(panel, generation)) {
+                                    try {
+                                        await this.refresh(panel, generation, false, true);
+                                    } catch (error) {
+                                        console.error('管理员面板创建后刷新失败', error);
+                                    }
+                                    this.flushPendingAdminUpdate(panel, generation);
+                                    this.completeOperation(panel, generation, 'createContainer', requestId);
+                                }
+                                if (requestId) {
+                                    const requestKey = `${generation}:${requestId}`;
+                                    this.deferredRequestIds.delete(requestKey);
+                                    this.activeRequestIds.delete(requestKey);
+                                }
+                            }
+                        })();
+                        return false;
                     }
                     if (!parseContainerEndpoint(endpoint, { allowDebugProxy: this.getSettings().debug })) {
                         throw new Error(`服务 "${created.service_id}" 的 endpoint 无效，应为 IP:Port 格式：${endpoint ?? '(空)'}`);
@@ -949,6 +995,9 @@ export class AdminPanel implements vscode.Disposable {
             }
 
             try {
+                if (action === 'delete' || action === 'permanent-delete') {
+                    this.initializationPoller?.cancel?.(serviceId);
+                }
                 await vscode.window.withProgress({
                     title: `正在${getContainerOperationName(action)} 云端沙箱 服务`,
                     location: vscode.ProgressLocation.Notification,
@@ -1795,6 +1844,7 @@ export class AdminPanel implements vscode.Disposable {
         this.pendingVolumeOperationComplete = undefined;
         this.renderedAdminState = undefined;
         this.activeRequestIds.clear();
+        this.deferredRequestIds.clear();
         this.abortInitializations();
         this.messageQueue = Promise.resolve();
         this.generation++;

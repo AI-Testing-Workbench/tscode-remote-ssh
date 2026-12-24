@@ -124,6 +124,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAg
         publicApi,
         userIdProvider,
         operationRegistry,
+        creationCancellation: initializationPoller,
         cloudMode,
         getCloudMode,
         onOpenConfig: async () => {

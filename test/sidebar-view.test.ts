@@ -2115,6 +2115,24 @@ describe('SidebarViewProvider', () => {
         expect(config.write).not.toHaveBeenCalled();
     });
 
+    it('shows creation cancellation as an information notification', async () => {
+        const publicApi = createPublicApi();
+        publicApi.createContainer = vi.fn(async () => {
+            throw new ContainerInitializationError('creation_cancelled', '当前创建流程已取消');
+        });
+        const provider = createProvider({
+            publicApi,
+            showInputBox: vi.fn(async () => ''),
+            showQuickPick: selectDefaultImageWithoutGitee(),
+        });
+
+        await provider.createContainerFromPrompt();
+
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('云端沙箱 服务创建已取消');
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+        expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+    });
+
     it('shows the initialization failure code in the sidebar error dialog', async () => {
         const publicApi = createPublicApi();
         publicApi.createContainer = vi.fn(async () => {
@@ -2215,6 +2233,102 @@ describe('SidebarViewProvider', () => {
 
         expect(runMutation).toHaveBeenCalledOnce();
         expect(config.write).toHaveBeenCalledOnce();
+    });
+
+    it('does not write configuration or report success when the created service is deleted concurrently', async () => {
+        const config = createConfig();
+        const publicApi = createPublicApi();
+        type CreatedResponse = Awaited<ReturnType<PublicUserContainerApi['createContainer']>>;
+        let resolveCreation: ((value: CreatedResponse) => void) | undefined;
+        publicApi.createContainer = vi.fn(() => new Promise<CreatedResponse>(resolve => {
+            resolveCreation = resolve;
+        }));
+        const operationRegistry = new ContainerOperationRegistry();
+        const provider = createProvider({
+            publicApi,
+            config,
+            operationRegistry,
+            showInputBox: vi.fn(async () => ''),
+            showQuickPick: selectDefaultImageWithoutGitee(),
+        });
+
+        const creating = provider.createContainerFromPrompt();
+        await vi.waitFor(() => expect(publicApi.createContainer).toHaveBeenCalledOnce());
+        const deletion = operationRegistry.begin('service-deleted-during-create', 'delete', 'admin');
+        expect(deletion).toBeDefined();
+        operationRegistry.complete('service-deleted-during-create', 'succeeded', deletion?.operationId);
+        resolveCreation?.({
+            service_id: 'service-deleted-during-create',
+            status: 'pending',
+            endpoint: '10.0.0.8:2222',
+            auto_test_id: null,
+            source_business_id: null,
+            task_type: null,
+        });
+        await creating;
+
+        expect(config.upsertContainer).not.toHaveBeenCalled();
+        expect(config.write).not.toHaveBeenCalled();
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalledWith('云端沙箱 服务创建成功');
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
+    it('cancels config writing when deletion starts after the service ID is returned', async () => {
+        const config = createConfig();
+        let releaseConfigRead: (() => void) | undefined;
+        const configReadGate = new Promise<void>(resolve => {
+            releaseConfigRead = resolve;
+        });
+        config.read = vi.fn(async () => {
+            await configReadGate;
+            return { config: {}, originalText: '' } as never;
+        });
+        const publicApi = createPublicApi();
+        type CreatedResponse = Awaited<ReturnType<PublicUserContainerApi['createContainer']>>;
+        let resolveCreation: ((value: CreatedResponse) => void) | undefined;
+        publicApi.createContainer = vi.fn(() => new Promise<CreatedResponse>(resolve => {
+            resolveCreation = resolve;
+        }));
+        let cancelCreation: (() => void) | undefined;
+        const unregister = vi.fn();
+        const creationCancellation = {
+            registerCreation: vi.fn((_serviceId: string, cancel: () => void) => {
+                cancelCreation = cancel;
+                return unregister;
+            }),
+        };
+        const provider = createProvider({
+            publicApi,
+            config,
+            creationCancellation,
+            showInputBox: vi.fn(async () => ''),
+            showQuickPick: selectDefaultImageWithoutGitee(),
+        });
+
+        const creating = provider.createContainerFromPrompt();
+        await vi.waitFor(() => expect(publicApi.createContainer).toHaveBeenCalledOnce());
+        resolveCreation?.({
+            service_id: 'service-direct-delete',
+            status: 'pending',
+            endpoint: '10.0.0.9:2222',
+            auto_test_id: null,
+            source_business_id: null,
+            task_type: null,
+        });
+        await vi.waitFor(() => expect(creationCancellation.registerCreation).toHaveBeenCalledWith(
+            'service-direct-delete',
+            expect.any(Function),
+        ));
+        await vi.waitFor(() => expect(config.read).toHaveBeenCalledOnce());
+        cancelCreation?.();
+        releaseConfigRead?.();
+        await creating;
+
+        expect(config.upsertContainer).not.toHaveBeenCalled();
+        expect(config.write).not.toHaveBeenCalled();
+        expect(unregister).toHaveBeenCalledOnce();
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalledWith('云端沙箱 服务创建成功');
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
     });
 
     it('aborts public initialization when its sidebar view is disposed', async () => {
@@ -2858,6 +2972,7 @@ function createProvider(options: Partial<ProviderTestOptions> = {}): SidebarView
         onConnect: options.onConnect,
         onDisconnect: options.onDisconnect,
         operationRegistry: options.operationRegistry,
+        creationCancellation: options.creationCancellation,
         showInputBox: options.showInputBox,
         showQuickPick: options.showQuickPick ?? (async items => items[0]),
     });
@@ -2895,6 +3010,9 @@ interface ProviderTestOptions {
     onConnect: (host: string, giteeRepository?: string) => void | Promise<void | boolean>;
     onDisconnect: () => void | Promise<void>;
     operationRegistry?: ContainerOperationRegistry;
+    creationCancellation?: {
+        registerCreation: (serviceId: string, cancel: () => void) => () => void;
+    };
     showInputBox: (options: import('vscode').InputBoxOptions) => Thenable<string | undefined>;
     showQuickPick: (
         items: readonly ContainerTypeChoice[],

@@ -6,6 +6,7 @@ import {
 } from '../src/api/publicApi';
 import type { ContainerConfigEntry } from '../src/containerConfig';
 import { FileSyncError } from '../src/api/fileSync';
+import { ContainerInitializationError } from '../src/containerInitializationPoller';
 import { RestClientError, UserRestApi } from '../src/api/restClient';
 import * as vscode from './mocks/vscode';
 
@@ -53,6 +54,20 @@ describe('public user container API', () => {
             cancellable: false,
         }, expect.any(Function));
         expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('云端沙箱 服务创建成功');
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
+    it('shows cancellation as information while preserving the API rejection', async () => {
+        const error = new ContainerInitializationError('creation_cancelled', '当前创建流程已取消');
+        const api = createPublicUserContainerApi({
+            userIdProvider: { getCurrentUserId: vi.fn(async () => 'user-1') },
+            getSettings: () => settings('https://api.example.test'),
+            userApiFactory: () => createUserApi(),
+            initializationPoller: { initialize: vi.fn(async () => { throw error; }) },
+        });
+
+        await expect(api.createContainer({ plugin_id: 'example.plugin' }, { showNotifications: true })).rejects.toBe(error);
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('云端沙箱 服务创建已取消');
         expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
     });
 
@@ -465,6 +480,153 @@ describe('public user container API', () => {
         expect(initializationPoller.initialize).toHaveBeenCalledWith(expect.objectContaining({ serviceId: 'service-created-1' }));
         expect(initializationPoller.initialize).toHaveBeenCalledOnce();
         expect(userApi.deleteContainer).not.toHaveBeenCalled();
+    });
+
+    it('cancels a pending postCompleted callback before deleting and ends creation immediately', async () => {
+        const userApi = createUserApi();
+        let finishCallback!: () => void;
+        let lateSyncError: unknown;
+        const fileSync = { syncFiles: vi.fn(async () => ({
+            direction: 'upload' as const,
+            copied: 1,
+            skipped: 0,
+            deleted: 0,
+            bytesTransferred: 1,
+            complete: true,
+        })) };
+        const callback = vi.fn(async (container: ContainerConfigEntry) => {
+            await new Promise<void>(resolve => { finishCallback = resolve; });
+            try {
+                await api.syncFiles('/workspace/file', `${container.serviceId}:/workspace/file`);
+            } catch (error) {
+                lateSyncError = error;
+            }
+        });
+        const cancel = vi.fn();
+        const initializationPoller = {
+            initialize: vi.fn(async () => ({ container: containerStatus('service-1', 'running', 'initialized') })),
+            cancel,
+        };
+        const api = createPublicUserContainerApi({
+            userIdProvider: { getCurrentUserId: vi.fn(async () => 'user-1') },
+            getSettings: () => settings('https://api.example.test'),
+            userApiFactory: () => userApi,
+            initializationPoller,
+            fileSync,
+        });
+
+        const creating = api.createContainer({ plugin_id: 'example.plugin', callbacks: { postCompleted: callback } });
+        await vi.waitFor(() => expect(callback).toHaveBeenCalledOnce());
+        await api.deleteContainer('service-1');
+        await expect(creating).rejects.toBeInstanceOf(ContainerInitializationError);
+        await expect(creating).rejects.toMatchObject({ code: 'creation_cancelled' });
+        expect(cancel).toHaveBeenCalledWith('service-1');
+        expect(userApi.deleteContainer).toHaveBeenCalledOnce();
+        expect(initializationPoller.initialize).not.toHaveBeenCalled();
+
+        finishCallback();
+        await vi.waitFor(() => expect(lateSyncError).toMatchObject({ code: 'sync_stage_invalid' }));
+        expect(userApi.deleteContainer).toHaveBeenCalledOnce();
+        expect(initializationPoller.initialize).not.toHaveBeenCalled();
+        expect(fileSync.syncFiles).not.toHaveBeenCalled();
+    });
+
+    it('allows shared poller cancellation to end postCompleted before initialization', async () => {
+        const userApi = createUserApi();
+        const callbacks = new Set<() => void>();
+        const initializationPoller = {
+            initialize: vi.fn(),
+            registerCreation: vi.fn((_serviceId: string, cancel: () => void) => {
+                callbacks.add(cancel);
+                return () => callbacks.delete(cancel);
+            }),
+            cancel: vi.fn((serviceId: string) => {
+                if (serviceId === 'service-1') {
+                    callbacks.forEach(cancel => cancel());
+                }
+            }),
+        };
+        let finishCallback!: () => void;
+        const api = createPublicUserContainerApi({
+            userIdProvider: { getCurrentUserId: vi.fn(async () => 'user-1') },
+            getSettings: () => settings('https://api.example.test'),
+            userApiFactory: () => userApi,
+            initializationPoller,
+        });
+
+        const creating = api.createContainer({
+            plugin_id: 'example.plugin',
+            callbacks: { postCompleted: () => new Promise<void>(resolve => { finishCallback = resolve; }) },
+        });
+        await vi.waitFor(() => expect(finishCallback).toBeTypeOf('function'));
+        initializationPoller.cancel('service-1');
+        await expect(creating).rejects.toMatchObject({ code: 'creation_cancelled' });
+        expect(initializationPoller.initialize).not.toHaveBeenCalled();
+        finishCallback();
+    });
+
+    it('cancels creation context even when the REST delete fails', async () => {
+        const userApi = createUserApi();
+        let finishCallback!: () => void;
+        const cancel = vi.fn();
+        const initializationPoller = { initialize: vi.fn(), cancel };
+        const api = createPublicUserContainerApi({
+            userIdProvider: { getCurrentUserId: vi.fn(async () => 'user-1') },
+            getSettings: () => settings('https://api.example.test'),
+            userApiFactory: () => userApi,
+            initializationPoller,
+        });
+        vi.mocked(userApi.deleteContainer).mockRejectedValueOnce(new Error('delete failed'));
+        const creating = api.createContainer({
+            plugin_id: 'example.plugin',
+            callbacks: { postCompleted: () => new Promise<void>(resolve => { finishCallback = resolve; }) },
+        });
+        await vi.waitFor(() => expect(finishCallback).toBeTypeOf('function'));
+
+        await expect(api.deleteContainer('service-1')).rejects.toThrow('delete failed');
+        expect(cancel).toHaveBeenCalledWith('service-1');
+        await expect(creating).rejects.toMatchObject({ name: 'ContainerInitializationError', code: 'creation_cancelled' });
+        finishCallback();
+    });
+
+    it('does not start a callback when cancellation wins while resolving its container entry', async () => {
+        const userApi = createUserApi();
+        let finishRead!: () => void;
+        const callback = vi.fn();
+        const containerConfig = {
+            read: vi.fn(() => new Promise<{ config: never; originalText: string }>(resolve => { finishRead = () => resolve({ config: {} as never, originalText: '' }); })),
+            list: vi.fn(() => []),
+        };
+        const api = createPublicUserContainerApi({
+            userIdProvider: { getCurrentUserId: vi.fn(async () => 'user-1') },
+            getSettings: () => settings('https://api.example.test'),
+            userApiFactory: () => userApi,
+            containerConfig,
+        });
+
+        const creating = api.createContainer({ plugin_id: 'example.plugin', callbacks: { postCompleted: callback } });
+        await vi.waitFor(() => expect(finishRead).toBeTypeOf('function'));
+        await api.deleteContainer('service-1');
+        await expect(creating).rejects.toMatchObject({ code: 'creation_cancelled' });
+        finishRead();
+        await Promise.resolve();
+        expect(callback).not.toHaveBeenCalled();
+    });
+
+    it('cancels every concurrent creation context sharing a service ID', async () => {
+        const userApi = createUserApi();
+        const finishes: Array<() => void> = [];
+        const callback = vi.fn(() => new Promise<void>(resolve => { finishes.push(resolve); }));
+        const api = createApi(userApi);
+
+        const first = api.createContainer({ plugin_id: 'example.plugin', callbacks: { postCompleted: callback } });
+        const second = api.createContainer({ plugin_id: 'example.plugin', callbacks: { postCompleted: callback } });
+        await vi.waitFor(() => expect(finishes).toHaveLength(2));
+        await api.deleteContainer('service-1');
+        await expect(first).rejects.toMatchObject({ code: 'creation_cancelled' });
+        await expect(second).rejects.toMatchObject({ code: 'creation_cancelled' });
+        expect(userApi.deleteContainer).toHaveBeenCalledOnce();
+        finishes.forEach(finish => finish());
     });
 
     it('uses the same config-shaped callback entry and refreshes it from the create endpoint', async () => {

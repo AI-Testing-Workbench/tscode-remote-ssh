@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { ContainerConfig, type ContainerConfigEntry } from '../containerConfig';
 import { getContainerHostName, getContainerNameForHost, getUniqueHostName, uniqueServiceStatusesInOrder } from '../containerSync';
 import {
+    ContainerInitializationError,
     ContainerInitializationRunner,
     ContainerInitializationStatusResponse,
     combineAbortSignals,
@@ -155,6 +156,7 @@ export function createPublicUserContainerApi(
     const getSettings = options.getSettings ?? getRemoteSettings;
     const userApiFactory = options.userApiFactory ?? ((baseUrl: string) => new RestClient(baseUrl).user);
     const initializationPoller = options.initializationPoller;
+    const creations = new Map<string, Set<{ cancel: () => void }>>();
 
     const getUserApi = (): UserRestApi => userApiFactory(getSettings().backendApiUrl);
 
@@ -215,6 +217,37 @@ export function createPublicUserContainerApi(
             user_id: userId,
         }));
 
+        let cancelCreation!: () => void;
+        const cancellation = new Promise<never>((_, reject) => {
+            cancelCreation = () => reject(new ContainerInitializationError(
+                'creation_cancelled',
+                `云端沙箱 创建已取消`,
+            ));
+        });
+        const context = {
+            cancelled: false,
+            callbackScopes: new Set<CallbackExecutionScope>(),
+            cancel: () => {
+                if (context.cancelled) {
+                    return;
+                }
+                context.cancelled = true;
+                for (const scope of context.callbackScopes) {
+                    scope.active = false;
+                }
+                cancelCreation();
+            },
+        };
+        const contexts = creations.get(created.service_id) ?? new Set();
+        contexts.add(context);
+        creations.set(created.service_id, contexts);
+        const unregisterCancellation = initializationPoller?.registerCreation?.(created.service_id, context.cancel);
+        const assertActive = (): void => {
+            if (context.cancelled) {
+                throw new ContainerInitializationError('creation_cancelled', `云端沙箱 "${created.service_id}" 的创建已取消`);
+            }
+        };
+
         let callbackContainer: ContainerConfigEntry | undefined;
         const invokeCallback = async (
             stage: keyof PublicCreateContainerCallbacks,
@@ -224,6 +257,7 @@ export function createPublicUserContainerApi(
             if (!callback) {
                 return;
             }
+            assertActive();
             callbackContainer = await getCreateContainerEntry(
                 options.containerConfig,
                 created.service_id,
@@ -234,60 +268,75 @@ export function createPublicUserContainerApi(
                 callbackContainer,
                 getSettings().debug,
             );
+            assertActive();
             await runCreateCallback(stage, callback, {
                 pluginId,
                 userApi,
                 serviceId: created.service_id,
                 container: callbackContainer,
-            }, createOptions?.showNotifications === true);
+            }, createOptions?.showNotifications === true, () => context.cancelled, context.callbackScopes);
+            assertActive();
         };
 
-        await invokeCallback('postCompleted', callbacks.postCompleted, {
-            endpoint: created.endpoint,
-            expires_at: created.expires_at,
-            gitee_user: typeof requestFields['gitee_user'] === 'string' ? requestFields['gitee_user'] : '',
-            gitee_repository: typeof requestFields['gitee_repository'] === 'string' ? requestFields['gitee_repository'] : '',
-        });
-
-        let result: CreateContainerResponse = created;
-        let finalContainer: ContainerInitializationStatusResponse | undefined;
-        if (initializationPoller) {
-            // The postCompleted callback is the handoff into Git initialization.
-            const initialization = await initializationPoller.initialize({
-                serviceId: created.service_id,
-                operatorUserId: userId,
+        const run = async (): Promise<CreateContainerResponse> => {
+            await invokeCallback('postCompleted', callbacks.postCompleted, {
                 endpoint: created.endpoint,
-                statusReader: userApi,
-                signal: combineAbortSignals(options.initializationSignal, createOptions?.initializationSignal),
+                expires_at: created.expires_at,
+                gitee_user: typeof requestFields['gitee_user'] === 'string' ? requestFields['gitee_user'] : '',
+                gitee_repository: typeof requestFields['gitee_repository'] === 'string' ? requestFields['gitee_repository'] : '',
             });
-            const initializedContainer = getInitializationResultContainer(initialization);
-            finalContainer = initializedContainer ? stripUserId(initializedContainer) : undefined;
-            if (finalContainer) {
-                await invokeCallback('gitInitialized', callbacks.gitInitialized, {
-                    ...finalContainer,
-                    gitee_user: finalContainer.gitee_user ?? '',
-                    gitee_repository: finalContainer.gitee_repository ?? '',
+
+            let result: CreateContainerResponse = created;
+            let finalContainer: ContainerInitializationStatusResponse | undefined;
+            if (initializationPoller) {
+                // The postCompleted callback is the handoff into the Git initialization flow.
+                const initialization = await initializationPoller.initialize({
+                    serviceId: created.service_id,
+                    operatorUserId: userId,
+                    endpoint: created.endpoint,
+                    statusReader: userApi,
+                    signal: combineAbortSignals(options.initializationSignal, createOptions?.initializationSignal),
                 });
-                result = mergeFinalContainerStatus(created, finalContainer);
+                assertActive();
+                const initializedContainer = getInitializationResultContainer(initialization);
+                finalContainer = initializedContainer ? stripUserId(initializedContainer) : undefined;
+                if (finalContainer) {
+                    await invokeCallback('gitInitialized', callbacks.gitInitialized, {
+                        ...finalContainer,
+                        gitee_user: finalContainer.gitee_user ?? '',
+                        gitee_repository: finalContainer.gitee_repository ?? '',
+                    });
+                    assertActive();
+                    result = mergeFinalContainerStatus(created, finalContainer);
+                }
+            }
+
+            if (finalContainer?.status?.trim().toLowerCase() === 'running'
+                || (!initializationPoller && created.status?.trim().toLowerCase() === 'running')) {
+                await invokeCallback('containerPrepared', callbacks.containerPrepared, finalContainer
+                    ? {
+                        ...finalContainer,
+                        gitee_user: finalContainer.gitee_user ?? '',
+                        gitee_repository: finalContainer.gitee_repository ?? '',
+                    }
+                    : {
+                        endpoint: created.endpoint,
+                        expires_at: created.expires_at,
+                        gitee_user: typeof requestFields['gitee_user'] === 'string' ? requestFields['gitee_user'] : '',
+                        gitee_repository: typeof requestFields['gitee_repository'] === 'string' ? requestFields['gitee_repository'] : '',
+                    });
+            }
+            return result;
+        };
+        try {
+            return await Promise.race([run(), cancellation]);
+        } finally {
+            unregisterCancellation?.();
+            contexts.delete(context);
+            if (contexts.size === 0 && creations.get(created.service_id) === contexts) {
+                creations.delete(created.service_id);
             }
         }
-
-        if (finalContainer?.status?.trim().toLowerCase() === 'running'
-            || (!initializationPoller && created.status?.trim().toLowerCase() === 'running')) {
-            await invokeCallback('containerPrepared', callbacks.containerPrepared, finalContainer
-                ? {
-                    ...finalContainer,
-                    gitee_user: finalContainer.gitee_user ?? '',
-                    gitee_repository: finalContainer.gitee_repository ?? '',
-                }
-                : {
-                    endpoint: created.endpoint,
-                    expires_at: created.expires_at,
-                    gitee_user: typeof requestFields['gitee_user'] === 'string' ? requestFields['gitee_user'] : '',
-                    gitee_repository: typeof requestFields['gitee_repository'] === 'string' ? requestFields['gitee_repository'] : '',
-                });
-        }
-        return result;
     };
 
     const createContainerWithNotifications = async (
@@ -378,6 +427,10 @@ export function createPublicUserContainerApi(
         },
         deleteContainer: async serviceId => {
             const { userApi } = await prepareUserRequest();
+            for (const context of creations.get(serviceId) ?? []) {
+                context.cancel();
+            }
+            initializationPoller?.cancel?.(serviceId);
             await userApi.deleteContainer(serviceId);
         },
     };
@@ -387,6 +440,8 @@ export function createPublicUserContainerApi(
         callback: PublicContainerCallback | undefined,
         context: { pluginId: string; userApi: UserRestApi; serviceId: string; container: ContainerConfigEntry },
         showNotifications: boolean,
+        isCancelled: () => boolean,
+        callbackScopes: Set<CallbackExecutionScope>,
     ): Promise<void> {
         if (!callback) {
             return;
@@ -397,11 +452,15 @@ export function createPublicUserContainerApi(
             container: { ...context.container },
             active: true,
         };
+        callbackScopes.add(scope);
         const callbackContainer = { ...context.container };
         try {
             await callbackExecution.run(scope, () => callback(callbackContainer));
         } catch (error) {
             scope.active = false;
+            if (isCancelled()) {
+                throw error;
+            }
             let cleanupError: unknown;
             try {
                 await context.userApi.deleteContainer(context.serviceId);
@@ -439,6 +498,7 @@ export function createPublicUserContainerApi(
             throw callbackError;
         } finally {
             scope.active = false;
+            callbackScopes.delete(scope);
         }
     }
 }

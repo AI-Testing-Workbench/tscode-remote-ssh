@@ -58,6 +58,12 @@ describe('extension manifest', () => {
         const properties = manifest.contributes.configuration.properties;
 
         expect(properties).toMatchObject({
+            'tscode.remote.alwaysPromptForWindow': {
+                type: 'boolean',
+                description: '开启后，始终询问在新窗口还是在当前窗口打开连接。',
+                default: false,
+                scope: 'application',
+            },
             'tscode.remote.backendApiUrl': { type: 'string', default: '' },
             'tscode.remote.userName': { type: 'string', default: 'root' },
             'tscode.remote.skipKnownHostsCheck': { type: 'boolean', default: true },

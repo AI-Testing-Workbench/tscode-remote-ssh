@@ -28,10 +28,13 @@ export async function connectToContainer(
     refreshSidebar?: () => void | Promise<void>,
     giteeRepository?: string,
 ): Promise<boolean> {
-    let reuseWindow = !hasOpenWorkspace();
-    if (!reuseWindow) {
+    const alwaysPrompt = vscode.workspace.getConfiguration('tscode.remote').get<boolean>('alwaysPromptForWindow', false);
+    let reuseWindow = true;
+    if (alwaysPrompt || hasOpenWorkspace()) {
         const choice = await vscode.window.showInformationMessage(
-            '当前窗口已打开工作区，请选择连接 云端沙箱 服务的方式',
+            alwaysPrompt
+                ? '请选择连接 云端沙箱 服务的方式'
+                : '当前窗口已打开工作区，请选择连接 云端沙箱 服务的方式',
             { modal: true },
             OPEN_IN_CURRENT_WINDOW,
             OPEN_IN_NEW_WINDOW,

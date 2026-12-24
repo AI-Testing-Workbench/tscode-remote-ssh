@@ -18,6 +18,7 @@ import {
     type ContainerOperationState,
     getContainerOperationStatus,
 } from './containerOperations';
+import { ContainerInitializationError, type ContainerInitializationPoller } from './containerInitializationPoller';
 import { formatContainerEndpoint, InvalidContainerEndpointError, parseContainerEndpoint } from './containerEndpoint';
 import { parseGiteeRepositoryUrl } from './giteeRepository';
 import { getEffectiveRemoteUserName, getRemoteSettings, type RemoteSettings } from './settings';
@@ -27,6 +28,7 @@ import { PUBLIC_EXTENSION_ID, type PublicUserContainerApi } from './api/publicAp
 import type { ContainerTypeValue, SessionCountResponse, UserContainerFileSummary } from './api/models';
 import { RestClient, type UserRestApi } from './api/restClient';
 import {
+    isContainerCreationCancelled,
     showContainerCreationError,
     showContainerCreationSuccess,
     withContainerCreationProgress,
@@ -126,6 +128,7 @@ export interface SidebarViewOptions {
     onConnect?: (host: string, giteeRepository?: string) => void | Promise<void | boolean>;
     onDisconnect?: () => void | Promise<void>;
     operationRegistry?: ContainerOperationRegistry;
+    creationCancellation?: Pick<ContainerInitializationPoller, 'registerCreation'>;
     showInputBox?: (options: vscode.InputBoxOptions) => Thenable<string | undefined>;
     showQuickPick?: (
         items: readonly CreateContainerQuickPickItem[],
@@ -181,6 +184,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     private readonly onConnect: ((host: string, giteeRepository?: string) => void | Promise<void | boolean>) | undefined;
     private readonly onDisconnect: (() => void | Promise<void>) | undefined;
     private readonly operationRegistry: ContainerOperationRegistry | undefined;
+    private readonly creationCancellation: SidebarViewOptions['creationCancellation'];
     private readonly showInputBox: (options: vscode.InputBoxOptions) => Thenable<string | undefined>;
     private readonly showQuickPick: (
         items: readonly CreateContainerQuickPickItem[],
@@ -192,6 +196,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     private readonly activeRequestIds = new Set<string>();
     private readonly activeActions = new Map<string, SidebarActionState>();
     private readonly initializationControllers = new Map<AbortController, SidebarViewContext | undefined>();
+    private readonly deletedServicesDuringCreation = new Map<AbortController, Set<string>>();
     private readonly reconciliationTimers = new Map<string, { operationId: number; timer: ReturnType<typeof setTimeout> }>();
     private pageMode: SidebarPageMode = 'services';
     private containerFiles: SidebarFilesState = { status: 'idle', containers: [] };
@@ -231,10 +236,16 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         this.onConnect = options.onConnect;
         this.onDisconnect = options.onDisconnect;
         this.operationRegistry = options.operationRegistry;
+        this.creationCancellation = options.creationCancellation;
         this.showInputBox = options.showInputBox ?? (inputOptions => vscode.window.showInputBox(inputOptions));
         this.showQuickPick = options.showQuickPick ?? ((items, pickOptions) => vscode.window.showQuickPick(items, pickOptions));
         this.stateSubscription = this.state.subscribe(() => this.handleSyncStateUpdated());
         this.operationSubscription = this.operationRegistry?.subscribe(event => {
+            if (event.type === 'started' && (event.operation.action === 'delete' || event.operation.action === 'permanent-delete')) {
+                for (const deletedServiceIds of this.deletedServicesDuringCreation.values()) {
+                    deletedServiceIds.add(event.operation.serviceId);
+                }
+            }
             if (event.type === 'completed') {
                 this.clearReconciliationTimer(event.operation.serviceId, event.operation.operationId);
             }
@@ -329,7 +340,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         const viewContext = context ?? this.getViewContext();
         this.createInFlight = this.performCreateContainer(viewContext)
             .catch(error => {
-                if (this.isActiveView(viewContext)) {
+                if (!(error instanceof SidebarActionCancelledError) && this.isActiveView(viewContext)) {
                     this.showError(error);
                 }
             })
@@ -1394,6 +1405,9 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         }
         const initializationController = new AbortController();
         this.initializationControllers.set(initializationController, context);
+        const deletedServiceIds = new Set<string>();
+        this.deletedServicesDuringCreation.set(initializationController, deletedServiceIds);
+        let unregisterCreationCancellation: (() => void) | undefined;
         const createdSuccessfully = await withContainerCreationProgress(async () => {
             const created = await this.publicApi.createContainer({
                 plugin_id: PUBLIC_EXTENSION_ID,
@@ -1409,6 +1423,13 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
             if (typeof created.service_id !== 'string' || !created.service_id.trim()) {
                 this.showError('响应中缺少有效的 service_id');
                 return false;
+            }
+            unregisterCreationCancellation = this.creationCancellation?.registerCreation(
+                created.service_id,
+                () => deletedServiceIds.add(created.service_id),
+            );
+            if (deletedServiceIds.has(created.service_id)) {
+                throw new ContainerInitializationError('creation_cancelled', '服务已被删除，创建流程已取消');
             }
 
             const settings = this.getSettings();
@@ -1426,7 +1447,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
 
             const createdSuccessfully = await this.runMutation(async () => {
                 const document = await this.config.read();
-                if (!this.isActiveView(context)) {
+                if (!this.isActiveView(context) || deletedServiceIds.has(created.service_id)) {
                     return false;
                 }
                 const existingEntries = this.config.list(document.config)
@@ -1450,15 +1471,23 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                 if (!this.isActiveView(context)) {
                     return false;
                 }
+                if (deletedServiceIds.has(created.service_id)) {
+                    return false;
+                }
                 await this.config.write(document);
-                return true;
+                return this.isActiveView(context) && !deletedServiceIds.has(created.service_id);
             });
             if (createdSuccessfully && this.isActiveView(context)) {
                 await this.refreshAfterMutation();
             }
+            if (deletedServiceIds.has(created.service_id)) {
+                throw new ContainerInitializationError('creation_cancelled', '服务已被删除，创建流程已取消');
+            }
             return createdSuccessfully;
         }).finally(() => {
+            unregisterCreationCancellation?.();
             this.initializationControllers.delete(initializationController);
+            this.deletedServicesDuringCreation.delete(initializationController);
         });
         if (createdSuccessfully && this.isActiveView(context)) {
             this.showCreateSuccess();
@@ -1514,7 +1543,9 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     }
 
     private showError(error: unknown, copyable = true): void {
-        console.error('侧边栏操作失败', error);
+        if (!isContainerCreationCancelled(error)) {
+            console.error('侧边栏操作失败', error);
+        }
         showContainerCreationError(error, copyable);
     }
 
@@ -1587,6 +1618,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
             }
             controller.abort();
             this.initializationControllers.delete(controller);
+            this.deletedServicesDuringCreation.delete(controller);
         }
     }
 }

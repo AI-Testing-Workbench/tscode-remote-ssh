@@ -155,6 +155,53 @@ describe('openRemoteSSHWindow', () => {
         expect(refreshSidebar).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['当前窗口打开', true],
+        ['新建窗口打开', false],
+    ])('always prompts without a workspace and respects %s', async (choice, reuseWindow) => {
+        vscode.setConfigurationValue('tscode.remote', 'alwaysPromptForWindow', true);
+        vscode.window.showInformationMessage.mockResolvedValue(choice);
+        const refreshSidebar = vi.fn();
+
+        await expect(connectToContainer('dev', refreshSidebar)).resolves.toBe(true);
+
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
+            '请选择连接 云端沙箱 服务的方式',
+            { modal: true },
+            '当前窗口打开',
+            '新建窗口打开',
+        );
+        expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+            'vscode.newWindow',
+            { remoteAuthority: 'ssh-remote+dev', reuseWindow },
+        );
+        expect(refreshSidebar).toHaveBeenCalledTimes(reuseWindow ? 1 : 0);
+    });
+
+    it('always prompts when a workspace is open', async () => {
+        vscode.setConfigurationValue('tscode.remote', 'alwaysPromptForWindow', true);
+        vscode.workspace.workspaceFolders = [{} as never];
+        vscode.window.showInformationMessage.mockResolvedValue('新建窗口打开');
+
+        await expect(connectToContainer('dev')).resolves.toBe(true);
+
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledOnce();
+        expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
+            'vscode.newWindow',
+            { remoteAuthority: 'ssh-remote+dev', reuseWindow: false },
+        );
+    });
+
+    it('cancels an always-prompted connection without a workspace', async () => {
+        vscode.setConfigurationValue('tscode.remote', 'alwaysPromptForWindow', true);
+        vscode.window.showInformationMessage.mockResolvedValue(undefined);
+
+        await expect(connectToContainer('dev')).resolves.toBe(false);
+
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledOnce();
+        expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+    });
+
     it('keeps the free-form host input open when focus moves out', async () => {
         const readSpy = vi.spyOn(ContainerConfig.prototype, 'read').mockRejectedValue(new Error('config unavailable'));
         const inputSpy = vi.spyOn(vscode.window, 'showInputBox').mockResolvedValue('dev');

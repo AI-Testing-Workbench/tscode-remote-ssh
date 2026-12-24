@@ -290,4 +290,70 @@ describe('promptForGitCredentials', () => {
         expect(identityReader.read).toHaveBeenCalledTimes(2);
         expect(showInputBox).toHaveBeenNthCalledWith(4, expect.objectContaining({ value: 'second-user' }));
     });
+
+    it('stops after aborting an in-flight prompt without reporting user cancellation', async () => {
+        const controller = new AbortController();
+        let resolveUsername: ((value: string | undefined) => void) | undefined;
+        const showInputBox = vi.fn(() => new Promise<string | undefined>(resolve => {
+            resolveUsername = resolve;
+        }));
+        const showQuickPick = vi.fn(async () => '否');
+        const onCancel = vi.fn();
+        const prompt = promptForGitCredentials({
+            identityReader: { read: vi.fn(async () => ({ username: '', email: '' })) },
+            showInputBox,
+            showQuickPick,
+            onCancel,
+            signal: controller.signal,
+        });
+
+        await vi.waitFor(() => expect(showInputBox).toHaveBeenCalledOnce());
+        controller.abort();
+        await expect(prompt).resolves.toBeUndefined();
+        resolveUsername?.('late-user');
+        expect(showInputBox).toHaveBeenCalledOnce();
+        expect(showQuickPick).not.toHaveBeenCalled();
+        expect(onCancel).not.toHaveBeenCalled();
+    });
+
+    it('propagates prompt errors instead of reporting cancellation', async () => {
+        const error = new Error('input unavailable');
+        const onCancel = vi.fn();
+        await expect(promptForGitCredentials({
+            identityReader: { read: vi.fn(async () => ({ username: '', email: '' })) },
+            showInputBox: vi.fn(async () => { throw error; }),
+            onCancel,
+            signal: new AbortController().signal,
+        })).rejects.toBe(error);
+        expect(onCancel).not.toHaveBeenCalled();
+    });
+
+    it('disposes the password box and its listeners when aborted', async () => {
+        const controller = new AbortController();
+        const disposeAccept = vi.fn();
+        const disposeHide = vi.fn();
+        const disposeButton = vi.fn();
+        const inputBox = {
+            value: '', password: false, buttons: [],
+            onDidAccept: vi.fn(() => ({ dispose: disposeAccept })),
+            onDidHide: vi.fn(() => ({ dispose: disposeHide })),
+            onDidTriggerButton: vi.fn(() => ({ dispose: disposeButton })),
+            show: vi.fn(), dispose: vi.fn(),
+        } as unknown as vscodeApi.InputBox;
+        const prompt = promptForGitCredentials({
+            identityReader: { read: vi.fn(async () => ({ username: '', email: '' })) },
+            showInputBox: vi.fn().mockResolvedValueOnce('user').mockResolvedValueOnce(''),
+            showQuickPick: vi.fn(),
+            createInputBox: () => inputBox,
+            signal: controller.signal,
+        });
+
+        await vi.waitFor(() => expect(inputBox.show).toHaveBeenCalledOnce());
+        controller.abort();
+        await expect(prompt).resolves.toBeUndefined();
+        expect(inputBox.dispose).toHaveBeenCalledOnce();
+        expect(disposeAccept).toHaveBeenCalledOnce();
+        expect(disposeHide).toHaveBeenCalledOnce();
+        expect(disposeButton).toHaveBeenCalledOnce();
+    });
 });

@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ContainerStatusResponse, GitCredentialSubmitRequest, GitStateResponse } from '../src/api/models';
 import { ContainerInitializationPoller } from '../src/containerInitializationPoller';
-import { RestClientError, type UserRestApi } from '../src/api/restClient';
-import { promptForGitCredentials } from '../src/gitCredentialPrompt';
+import { RestClientError, type GitRestApi, type UserRestApi } from '../src/api/restClient';
 
 describe('ContainerInitializationPoller', () => {
     it('uses V2 states without SSH and waits for the container to be running', async () => {
@@ -349,7 +348,10 @@ describe('ContainerInitializationPoller', () => {
                 });
             }),
             statusSyncInterval: 0,
-            sleep: vi.fn(async () => controller.abort()),
+            sleep: vi.fn(async () => {
+                await Promise.resolve();
+                controller.abort();
+            }),
         });
 
         await expect(poller.initialize({
@@ -389,7 +391,6 @@ describe('ContainerInitializationPoller', () => {
     });
 
     it('reports cancellation immediately when the password is empty', async () => {
-        let resolveErrorMessage: (() => void) | undefined;
         const userApi = {
             getContainer: vi.fn(async () => containerStatus('pending', 'pending')),
         } as Pick<UserRestApi, 'getContainer'>;
@@ -401,24 +402,12 @@ describe('ContainerInitializationPoller', () => {
             submitGitCredential: vi.fn(),
             reportUserCancelled: vi.fn(async () => undefined),
         } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
-        const showInputBox = vi.fn()
-            .mockResolvedValueOnce('user')
-            .mockResolvedValueOnce('')
-            .mockResolvedValueOnce('');
-        const showErrorMessage = vi.fn(() => new Promise<void>(resolve => {
-            resolveErrorMessage = resolve;
-        }));
         const poller = new ContainerInitializationPoller({
             userApi,
             gitApi,
             runGitClone: vi.fn(async () => undefined),
             sleep: vi.fn(async () => undefined),
-            credentialPrompt: () => promptForGitCredentials({
-                identityReader: { read: vi.fn(async () => ({ username: '', email: '' })) },
-                showInputBox,
-                showQuickPick: vi.fn(),
-                showErrorMessage,
-            }),
+            credentialPrompt: vi.fn(async () => undefined),
         });
 
         const initialization = poller.initialize({
@@ -427,8 +416,6 @@ describe('ContainerInitializationPoller', () => {
         });
         const initializationExpectation = expect(initialization).rejects.toMatchObject({ code: 'failed_user_cancelled' });
         await vi.waitFor(() => expect(gitApi.reportUserCancelled).toHaveBeenCalledWith('service-1', 'user-1'));
-        resolveErrorMessage?.();
-
         await initializationExpectation;
         expect(gitApi.submitGitCredential).not.toHaveBeenCalled();
     });
@@ -658,6 +645,118 @@ describe('ContainerInitializationPoller', () => {
         expect(prompt).not.toHaveBeenCalled();
     });
 
+    it('cancels a pending status request immediately and prevents its late result from starting Git work', async () => {
+        let resolveStatus: ((value: ContainerStatusResponse) => void) | undefined;
+        const userApi = {
+            getContainer: vi.fn(() => new Promise<ContainerStatusResponse>(resolve => { resolveStatus = resolve; })),
+        } as Pick<UserRestApi, 'getContainer'>;
+        const gitApi = {
+            ...legacyGitApi(),
+            getGitState: vi.fn(), submitGitCredential: vi.fn(), reportUserCancelled: vi.fn(),
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
+        const poller = new ContainerInitializationPoller({ userApi, gitApi });
+        const pending = poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' });
+        await vi.waitFor(() => expect(userApi.getContainer).toHaveBeenCalledOnce());
+
+        poller.cancel('service-1');
+        await expect(pending).rejects.toMatchObject({ code: 'creation_cancelled' });
+        resolveStatus?.(containerStatus('running', 'pending'));
+        await Promise.resolve();
+        expect(gitApi.getGitState).not.toHaveBeenCalled();
+        const next = poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' });
+        expect(next).not.toBe(pending);
+        poller.cancel('service-1');
+        await expect(next).rejects.toMatchObject({ code: 'creation_cancelled' });
+    });
+
+    it('preserves cancellation when the last status attempt is pending', async () => {
+        const userApi = { getContainer: vi.fn(() => new Promise<ContainerStatusResponse>(() => undefined)) };
+        const gitApi = {
+            ...legacyGitApi(),
+            getGitState: vi.fn(),
+            submitGitCredential: vi.fn(),
+            reportUserCancelled: vi.fn(),
+            reportGitFailure: vi.fn(),
+        };
+        const poller = new ContainerInitializationPoller({ userApi, gitApi, maxAttempts: 1 });
+        const pending = poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' });
+        poller.cancel('service-1');
+        await expect(pending).rejects.toMatchObject({ code: 'creation_cancelled' });
+        expect(gitApi.reportGitFailure).not.toHaveBeenCalled();
+    });
+
+    it('cancels registered creation contexts for only the matching service', () => {
+        const gitApi = {
+            ...legacyGitApi(),
+            getGitState: vi.fn(),
+            submitGitCredential: vi.fn(),
+            reportUserCancelled: vi.fn(),
+        };
+        const poller = new ContainerInitializationPoller({ gitApi });
+        const first = vi.fn();
+        const second = vi.fn();
+        const other = vi.fn();
+        const unregister = poller.registerCreation('service-1', first);
+        poller.registerCreation('service-1', second);
+        poller.registerCreation('service-2', other);
+        unregister();
+        poller.cancel('service-1');
+        expect(first).not.toHaveBeenCalled();
+        expect(second).toHaveBeenCalledOnce();
+        expect(other).not.toHaveBeenCalled();
+    });
+
+    it('cancels all concurrent initializations for a service and ignores repeated cancellation', async () => {
+        const resolvers: Array<(value: ContainerStatusResponse) => void> = [];
+        const userApi = {
+            getContainer: vi.fn(() => new Promise<ContainerStatusResponse>(resolve => { resolvers.push(resolve); })),
+        } as Pick<UserRestApi, 'getContainer'>;
+        const gitApi = {
+            ...legacyGitApi(),
+            getGitState: vi.fn(), submitGitCredential: vi.fn(), reportUserCancelled: vi.fn(),
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
+        const poller = new ContainerInitializationPoller({ userApi, gitApi });
+        const first = poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' });
+        const second = poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-2' });
+        await vi.waitFor(() => expect(userApi.getContainer).toHaveBeenCalledTimes(2));
+
+        poller.cancel('service-1');
+        poller.cancel('service-1');
+        await expect(Promise.allSettled([first, second])).resolves.toEqual([
+            expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ code: 'creation_cancelled' }) }),
+            expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ code: 'creation_cancelled' }) }),
+        ]);
+        resolvers.forEach(resolve => resolve(containerStatus('running', 'pending')));
+        expect(gitApi.getGitState).not.toHaveBeenCalled();
+    });
+
+    it('cancels while credentials are pending without submitting credentials', async () => {
+        let resolvePrompt: ((value: GitCredentialSubmitRequest | undefined) => void) | undefined;
+        const userApi = { getContainer: vi.fn(async () => containerStatus('running', 'pending')) } as Pick<UserRestApi, 'getContainer'>;
+        const gitApi = {
+            ...legacyGitApi(),
+            getGitState: vi.fn()
+                .mockResolvedValueOnce({ git_status: 'waiting' })
+                .mockResolvedValue({ git_status: 'credential_required' }),
+            submitGitCredential: vi.fn(), reportUserCancelled: vi.fn(),
+        } as unknown as ConstructorParameters<typeof ContainerInitializationPoller>[0]['gitApi'];
+        const poller = new ContainerInitializationPoller({
+            userApi,
+            gitApi,
+            runGitClone: vi.fn(async () => undefined),
+            statusSyncInterval: 0,
+            credentialPrompt: () => new Promise(resolve => { resolvePrompt = resolve; }),
+        });
+        const pending = poller.initialize({ serviceId: 'service-1', operatorUserId: 'user-1' });
+        await vi.waitFor(() => expect(resolvePrompt).toBeDefined());
+
+        poller.cancel('service-1');
+        await expect(pending).rejects.toMatchObject({ code: 'creation_cancelled' });
+        resolvePrompt?.(credentialRequest());
+        await Promise.resolve();
+        expect(gitApi.submitGitCredential).not.toHaveBeenCalled();
+    });
+
     it('rejects missing creation identifiers before making API calls', async () => {
         const userApi = { getContainer: vi.fn() } as Pick<UserRestApi, 'getContainer'>;
         const gitApi = {
@@ -690,9 +789,9 @@ function containerStatus(status: string, git_fin_status: string | undefined): Co
     };
 }
 
-function legacyGitApi() {
+function legacyGitApi(): Pick<GitRestApi, 'getGitStateV2' | 'reportGitFailureV2' | 'reportUserCancelledV2'> {
     return {
-        getGitStateV2: vi.fn(async () => ({ git_status: 'legacy_clone' })),
+        getGitStateV2: vi.fn(async () => ({ git_status: 'legacy_clone' as const })),
         reportGitFailureV2: vi.fn(async () => ({ git_status: 'failed_initialize' as const })),
         reportUserCancelledV2: vi.fn(async () => ({ git_status: 'failed_user_cancelled' as const })),
     };

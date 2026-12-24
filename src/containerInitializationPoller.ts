@@ -23,6 +23,7 @@ export interface GitCredentialPromptContext {
     serviceId: string;
     operatorUserId: string;
     gitStatus: Extract<GitStatus, 'credential_required' | 'credential_rejected'>;
+    signal?: AbortSignal;
 }
 
 export interface ContainerInitializationResult {
@@ -46,6 +47,8 @@ export interface ContainerInitializationPollerOptions {
 
 export interface ContainerInitializationRunner {
     initialize(input: ContainerInitializationInput): Promise<unknown>;
+    cancel?(serviceId: string): void;
+    registerCreation?(serviceId: string, cancel: () => void): () => void;
 }
 
 export function getInitializationResultContainer(value: unknown): ContainerInitializationStatusResponse | undefined {
@@ -131,6 +134,8 @@ export class ContainerInitializationPoller {
     private readonly sleep: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
     private readonly credentialPrompt: (context: GitCredentialPromptContext) => Promise<GitCredentialSubmitRequest | undefined>;
     private readonly inFlight = new Map<string, Promise<ContainerInitializationResult>>();
+    private readonly cancellations = new Map<string, Set<AbortController>>();
+    private readonly creationCancellations = new Map<string, Set<() => void>>();
 
     public constructor(options: ContainerInitializationPollerOptions) {
         this.userApi = options.userApi;
@@ -142,6 +147,7 @@ export class ContainerInitializationPoller {
         this.credentialPrompt = options.credentialPrompt ?? (context => promptForGitCredentials({
             identityReader: new GitConfigReader(),
             gitStatus: context.gitStatus,
+            signal: context.signal,
         }));
     }
 
@@ -158,13 +164,56 @@ export class ContainerInitializationPoller {
             return existing;
         }
 
-        const promise = this.poll(normalizedInput).finally(() => {
+        const controller = new AbortController();
+        let controllers = this.cancellations.get(normalizedInput.serviceId);
+        if (!controllers) {
+            controllers = new Set();
+            this.cancellations.set(normalizedInput.serviceId, controllers);
+        }
+        controllers.add(controller);
+        const abort = (): void => controller.abort();
+        if (normalizedInput.signal?.aborted) {
+            abort();
+        } else {
+            normalizedInput.signal?.addEventListener('abort', abort, { once: true });
+        }
+        const pollInput = { ...normalizedInput, signal: controller.signal };
+        const promise = this.poll(pollInput).finally(() => {
+            normalizedInput.signal?.removeEventListener('abort', abort);
             if (this.inFlight.get(key) === promise) {
                 this.inFlight.delete(key);
+            }
+            controllers?.delete(controller);
+            if (controllers?.size === 0) {
+                this.cancellations.delete(normalizedInput.serviceId);
             }
         });
         this.inFlight.set(key, promise);
         return promise;
+    }
+
+    public cancel(serviceId: string): void {
+        for (const controller of this.cancellations.get(serviceId) ?? []) {
+            controller.abort();
+        }
+        for (const cancel of this.creationCancellations.get(serviceId) ?? []) {
+            cancel();
+        }
+    }
+
+    public registerCreation(serviceId: string, cancel: () => void): () => void {
+        let callbacks = this.creationCancellations.get(serviceId);
+        if (!callbacks) {
+            callbacks = new Set();
+            this.creationCancellations.set(serviceId, callbacks);
+        }
+        callbacks.add(cancel);
+        return () => {
+            callbacks.delete(cancel);
+            if (callbacks.size === 0 && this.creationCancellations.get(serviceId) === callbacks) {
+                this.creationCancellations.delete(serviceId);
+            }
+        };
     }
 
     private async poll(input: ContainerInitializationInput): Promise<ContainerInitializationResult> {
@@ -194,9 +243,10 @@ export class ContainerInitializationPoller {
                 this.throwIfCancelled(input);
                 let container: ContainerInitializationStatusResponse;
                 try {
-                    container = await statusReader.getContainer(input.serviceId);
+                    container = await this.awaitCancellable(statusReader.getContainer(input.serviceId), input);
                     lastContainer = container;
                 } catch (error) {
+                    this.throwIfCancelled(input);
                     if (attempt >= this.maxAttempts) {
                         throw this.maxAttemptsError(input, error);
                     }
@@ -241,17 +291,24 @@ export class ContainerInitializationPoller {
                     try {
                         if (mode !== 'v1') {
                             const selectingMode = mode === 'unselected';
-                            gitStatus = normalizeGitStatus((await this.gitApi.getGitStateV2(input.serviceId, input.operatorUserId)).git_status);
+                            gitStatus = normalizeGitStatus((await this.awaitCancellable(
+                                this.gitApi.getGitStateV2(input.serviceId, input.operatorUserId), input,
+                            )).git_status);
                             if (selectingMode && gitStatus === 'legacy_clone') {
                                 mode = 'v1';
-                                gitStatus = normalizeGitStatus((await this.gitApi.getGitState(input.serviceId, input.operatorUserId)).git_status);
+                                gitStatus = normalizeGitStatus((await this.awaitCancellable(
+                                    this.gitApi.getGitState(input.serviceId, input.operatorUserId), input,
+                                )).git_status);
                             } else if (selectingMode) {
                                 mode = 'v2';
                             }
                         } else {
-                            gitStatus = normalizeGitStatus((await this.gitApi.getGitState(input.serviceId, input.operatorUserId)).git_status);
+                            gitStatus = normalizeGitStatus((await this.awaitCancellable(
+                                this.gitApi.getGitState(input.serviceId, input.operatorUserId), input,
+                            )).git_status);
                         }
                     } catch (error) {
+                        this.throwIfCancelled(input);
                         if (attempt >= this.maxAttempts) {
                             throw this.maxAttemptsError(input, error);
                         }
@@ -283,7 +340,10 @@ export class ContainerInitializationPoller {
                             throw this.failure('container_endpoint_missing', `服务 "${input.serviceId}" 已就绪但未返回连接地址`);
                         }
                         gitClonePromise = Promise.resolve()
-                            .then(() => this.runGitClone!(container, gitCloneSignal))
+                            .then(() => {
+                                this.throwIfCancelled(input);
+                                return this.runGitClone!(container, gitCloneSignal);
+                            })
                             .then(() => ({}), error => {
                                 gitCloneFailed = true;
                                 gitCloneError = error;
@@ -295,15 +355,17 @@ export class ContainerInitializationPoller {
                         throw this.failure('failed_unexpected_state', `服务 "${input.serviceId}" 在码云初始化脚本启动前返回了异常状态`);
                     }
                     if (gitStatus === 'credential_required' || gitStatus === 'credential_rejected') {
-                        const credential = await this.credentialPrompt({
+                        const credential = await this.awaitCancellable(this.credentialPrompt({
                             serviceId: input.serviceId,
                             operatorUserId: input.operatorUserId,
                             gitStatus,
-                        });
+                            signal: input.signal,
+                        }), input);
                         this.throwIfCancelled(input);
                         if (credential === undefined) {
                             reportFailureStatus = 'failed_user_cancelled';
                             await this.reportUserCancelled(input, mode);
+                            this.throwIfCancelled(input);
                             pluginFailureReportAttempted = true;
                             throw this.failure('failed_user_cancelled', `服务 "${input.serviceId}" 码云凭证输入已取消`);
                         }
@@ -311,8 +373,11 @@ export class ContainerInitializationPoller {
                             throw this.failure('credential_invalid', `服务 "${input.serviceId}" 码云凭证不完整`);
                         }
                         try {
-                            await this.gitApi.submitGitCredential(input.serviceId, input.operatorUserId, credential);
+                            await this.awaitCancellable<unknown>(
+                                this.gitApi.submitGitCredential(input.serviceId, input.operatorUserId, credential), input,
+                            );
                         } catch (error) {
+                            this.throwIfCancelled(input);
                             if (attempt >= this.maxAttempts) {
                                 throw this.maxAttemptsError(input, error);
                             }
@@ -334,16 +399,24 @@ export class ContainerInitializationPoller {
                 reportFailureStatus ??= getInitializationFailureReportStatus(error);
                 if (reportFailureStatus) {
                     try {
-                        if (mode === 'v2') {
-                            await this.gitApi.reportGitFailureV2(input.serviceId, input.operatorUserId, reportFailureStatus);
-                        } else if (mode === 'v1') {
-                            await this.gitApi.reportGitFailure?.(input.serviceId, input.operatorUserId, reportFailureStatus);
+                        if (!input.signal?.aborted) {
+                            const report = mode === 'v2'
+                                ? this.gitApi.reportGitFailureV2(input.serviceId, input.operatorUserId, reportFailureStatus)
+                                : mode === 'v1'
+                                    ? this.gitApi.reportGitFailure?.(input.serviceId, input.operatorUserId, reportFailureStatus)
+                                        ?? Promise.resolve()
+                                    : Promise.resolve();
+                            await this.awaitCancellable<unknown>(
+                                report,
+                                input,
+                            );
                         }
                     } catch {
                         // Keep the original initialization error if the final status cannot be reported.
                     }
                 }
             }
+            this.throwIfCancelled(input);
             throw error;
         } finally {
             input.signal?.removeEventListener('abort', abortGitClone);
@@ -358,7 +431,7 @@ export class ContainerInitializationPoller {
         if (!promise) {
             throw this.failure('git_clone_not_started', `服务 "${input.serviceId}" 尚未启动码云初始化脚本`);
         }
-        const result = await promise;
+        const result = await this.awaitCancellable(promise, input);
         this.throwIfCancelled(input);
         return result;
     }
@@ -366,9 +439,13 @@ export class ContainerInitializationPoller {
     private async reportUserCancelled(input: ContainerInitializationInput, mode: 'unselected' | 'v1' | 'v2'): Promise<void> {
         try {
             if (mode === 'v2') {
-                await this.gitApi.reportUserCancelledV2(input.serviceId, input.operatorUserId);
+                await this.awaitCancellable(
+                    this.gitApi.reportUserCancelledV2(input.serviceId, input.operatorUserId), input,
+                );
             } else if (mode === 'v1') {
-                await this.gitApi.reportUserCancelled(input.serviceId, input.operatorUserId);
+                await this.awaitCancellable(
+                    this.gitApi.reportUserCancelled(input.serviceId, input.operatorUserId), input,
+                );
             } else {
                 throw new Error('Git protocol has not been selected');
             }
@@ -379,8 +456,37 @@ export class ContainerInitializationPoller {
 
     private async waitForNextAttempt(input: ContainerInitializationInput): Promise<void> {
         this.throwIfCancelled(input);
-        await this.sleep(this.intervalMilliseconds, input.signal);
+        await this.awaitCancellable(this.sleep(this.intervalMilliseconds, input.signal), input);
         this.throwIfCancelled(input);
+    }
+
+    private awaitCancellable<T>(promise: Promise<T>, input: ContainerInitializationInput): Promise<T> {
+        this.throwIfCancelled(input);
+        if (!input.signal) {
+            return promise;
+        }
+        return new Promise<T>((resolve, reject) => {
+            const onAbort = (): void => {
+                input.signal?.removeEventListener('abort', onAbort);
+                reject(this.failure('creation_cancelled', '当前创建流程已取消'));
+            };
+            input.signal?.addEventListener('abort', onAbort, { once: true });
+            promise.then(value => {
+                input.signal?.removeEventListener('abort', onAbort);
+                if (input.signal?.aborted) {
+                    onAbort();
+                } else {
+                    resolve(value);
+                }
+            }, error => {
+                input.signal?.removeEventListener('abort', onAbort);
+                if (input.signal?.aborted) {
+                    reject(this.failure('creation_cancelled', '当前创建流程已取消'));
+                } else {
+                    reject(error);
+                }
+            });
+        });
     }
 
     private throwIfCancelled(input: ContainerInitializationInput): void {
