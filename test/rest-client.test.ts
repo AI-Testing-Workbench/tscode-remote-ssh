@@ -88,6 +88,7 @@ describe('RestClient', () => {
         await client.admin.setContainerLimit({ container_limit: 3, cpu: 1, memory: 1, cpu_r: 0.5, memory_r: 1, delete_failed_container: false });
         await client.admin.addWhitelistUser({ user_id: 'user-1' });
         await client.admin.listWhitelistUsers();
+        await client.admin.setWhitelistUserLimit({ user_id: 'user-1', container_limit: 0 });
         await client.admin.deleteWhitelistUser({ user_id: 'user-1' });
         await client.admin.addAdminUser({ user_id: 'user-1' });
         await client.admin.listAdminUsers();
@@ -128,6 +129,7 @@ describe('RestClient', () => {
             'POST /v1/admin/containers/limit',
             'POST /v1/admin/whitelist-users',
             'GET /v1/admin/whitelist-users',
+            'POST /v1/admin/whitelist-users/limit',
             'POST /v1/admin/whitelist-users/delete',
             'POST /v1/admin/admin-users',
             'GET /v1/admin/admin-users',
@@ -159,6 +161,38 @@ describe('RestClient', () => {
         expect(multipartBody).toContain('name="auto_push"');
         expect(multipartBody).toContain('name="file"; filename="image.tar"');
         expect(multipartBody).toContain('tar');
+    });
+
+    it('uses whitelist response objects and accepts the whitelist check limit', async () => {
+        const responses = [
+            jsonResponse(200, { admin: false, limit: 'whitelist' }),
+            jsonResponse(200, { user_id: 'user-1', container_limit: 0 }),
+            jsonResponse(200, [{ user_id: 'user-1', container_limit: 3 }]),
+            jsonResponse(200, { user_id: 'user-1', container_limit: 0 }),
+        ];
+        const { requests, transport } = createTransport(jsonResponse(200, {}));
+        transport.mockImplementation(async request => {
+            requests.push(request);
+            return responses.shift() ?? jsonResponse(200, {});
+        });
+        const client = new RestClient('https://api.example.test', { transport, operatorUserId: 'admin-1' });
+
+        await expect(client.user.checkAdmin({ user_id: 'user-1' })).resolves.toEqual({ admin: false, limit: 'whitelist' });
+        await expect(client.admin.addWhitelistUser({ user_id: 'user-1', container_limit: 0 })).resolves.toEqual({ user_id: 'user-1', container_limit: 0 });
+        await expect(client.admin.listWhitelistUsers()).resolves.toEqual([{ user_id: 'user-1', container_limit: 3 }]);
+        await expect(client.admin.setWhitelistUserLimit({ user_id: 'user-1', container_limit: 0 })).resolves.toEqual({ user_id: 'user-1', container_limit: 0 });
+        await client.admin.deleteWhitelistUser({ user_id: 'user-1' });
+
+        expect(requests.map(request => `${request.method} ${request.url.pathname}`)).toEqual([
+            'POST /user/check',
+            'POST /admin/whitelist-users',
+            'GET /admin/whitelist-users',
+            'POST /admin/whitelist-users/limit',
+            'POST /admin/whitelist-users/delete',
+        ]);
+        expect(JSON.parse(Buffer.from(requests[1].body ?? '').toString('utf8'))).toEqual({ user_id: 'user-1', container_limit: 0 });
+        expect(JSON.parse(Buffer.from(requests[3].body ?? '').toString('utf8'))).toEqual({ user_id: 'user-1', container_limit: 0 });
+        expect(requests.slice(1).every(request => request.headers[ADMIN_OPERATOR_USER_ID_HEADER] === 'admin-1')).toBe(true);
     });
 
     it('returns user service IDs from the current container-list contract', async () => {

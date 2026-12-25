@@ -1715,7 +1715,11 @@ describe('AdminPanel', () => {
         }, 'nonce', 'vscode-resource://test');
         expect(getConnectButton(missingEndpointHtml)).toMatch(/disabled>/);
 
-        const userHtml = renderAdminPage({ ...state, activeTab: 'whitelist', whitelistUsers: ['user-1'] }, 'nonce', 'vscode-resource://test');
+        const userHtml = renderAdminPage({
+            ...state,
+            activeTab: 'whitelist',
+            whitelistUsers: [{ user_id: 'user-1', container_limit: 3 }],
+        }, 'nonce', 'vscode-resource://test');
         expect(userHtml).toContain('<details class="inline-form user-form collapsible-card" data-form="whitelistUser" open>');
         expectPersistedFields(userHtml, [
             'limit.container_limit',
@@ -1724,7 +1728,12 @@ describe('AdminPanel', () => {
             'limit.memory_r',
             'limit.memory',
             'whitelist.user_id',
+            'whitelist.new.container_limit',
+            'whitelist.limit.user-1.container_limit',
         ]);
+        expect(userHtml).toContain('可用容器数量限制<input data-field="container_limit" data-persist-key="whitelist.new.container_limit" type="number" min="0" step="1" placeholder="数量为 0 表示无限制">');
+        expect(userHtml.indexOf('可用容器数量限制:</span>')).toBeLessThan(userHtml.indexOf('data-whitelist-user-id="user-1"'));
+        expect(userHtml.indexOf('data-action="setWhitelistUserLimit"')).toBeLessThan(userHtml.indexOf('data-action="deleteWhitelistUser"'));
 
         const imageHtml = renderAdminPage({
             ...state,
@@ -2576,7 +2585,7 @@ describe('AdminPanel', () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
         const adminApi = createAdminApi();
-        vi.mocked(adminApi.listWhitelistUsers).mockResolvedValue({ user_ids: [] });
+        vi.mocked(adminApi.listWhitelistUsers).mockResolvedValue([]);
         const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
 
         await adminPanel.open();
@@ -3052,6 +3061,78 @@ describe('AdminPanel', () => {
         expect(adminApi.addAdminUser).toHaveBeenCalledWith({ user_id: 'admin-2' });
         expect(adminApi.deleteAdminUser).toHaveBeenCalledWith({ user_id: 'admin-2' });
         expect(userApi.checkAdmin).toHaveBeenCalledTimes(42);
+    });
+
+    it('validates whitelist limits and displays the service-returned value after an update', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        let currentLimit = 3;
+        adminApi.setWhitelistUserLimit = vi.fn(async request => {
+            currentLimit = 7;
+            return { user_id: request.user_id, container_limit: currentLimit };
+        });
+        adminApi.listWhitelistUsers = vi.fn(async () => [{ user_id: 'user-3', container_limit: currentLimit }]);
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+
+        await adminPanel.open();
+        await send(panel, { command: 'ready' });
+        await send(panel, { command: 'selectTab', tab: 'whitelist' });
+        await send(panel, { command: 'addWhitelistUser', user_id: 'user-4', container_limit: '-1' });
+        await send(panel, { command: 'addWhitelistUser', user_id: 'user-4', container_limit: '1.5' });
+        await send(panel, { command: 'addWhitelistUser', user_id: 'user-4', container_limit: '0' });
+        await send(panel, { command: 'setWhitelistUserLimit', userId: 'user-3', container_limit: '-1' });
+        await send(panel, { command: 'setWhitelistUserLimit', userId: 'user-3', container_limit: '1.5' });
+        await send(panel, { command: 'setWhitelistUserLimit', userId: 'user-3', container_limit: '4' });
+
+        expect(adminApi.addWhitelistUser).toHaveBeenCalledTimes(1);
+        expect(adminApi.addWhitelistUser).toHaveBeenCalledWith({ user_id: 'user-4', container_limit: 0 });
+        expect(adminApi.setWhitelistUserLimit).toHaveBeenCalledWith({ user_id: 'user-3', container_limit: 4 });
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            command: 'operationComplete',
+            action: 'setWhitelistUserLimit',
+            userId: 'user-3',
+            containerLimit: 7,
+        }));
+        expect((adminPanel as unknown as { state: AdminPanelState }).state.whitelistUsers)
+            .toEqual([{ user_id: 'user-3', container_limit: 7 }]);
+    });
+
+    it('keeps the whitelist list unchanged when updating a quota fails', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.setWhitelistUserLimit = vi.fn(async () => { throw new Error('quota update failed'); });
+        const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
+
+        await adminPanel.open();
+        await send(panel, { command: 'setWhitelistUserLimit', userId: 'user-3', container_limit: '4' });
+
+        expect(adminApi.setWhitelistUserLimit).toHaveBeenCalledWith({ user_id: 'user-3', container_limit: 4 });
+        expect(adminApi.listWhitelistUsers).toHaveBeenCalledOnce();
+        expect((adminPanel as unknown as { state: AdminPanelState }).state.whitelistUsers)
+            .toEqual([{ user_id: 'user-3', container_limit: 3 }]);
+    });
+
+    it('rechecks admin access before updating a whitelist quota', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const userApi = createUserApi(true);
+        vi.mocked(userApi.checkAdmin)
+            .mockResolvedValueOnce({ admin: true, limit: 'none' })
+            .mockResolvedValueOnce({ admin: false, limit: 'whitelist' });
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({
+            userApiFactory: vi.fn(() => userApi),
+            adminApiFactory: vi.fn(() => adminApi),
+        });
+
+        await adminPanel.open();
+        await send(panel, { command: 'setWhitelistUserLimit', userId: 'user-3', container_limit: '4' });
+
+        expect(userApi.checkAdmin).toHaveBeenCalledTimes(2);
+        expect(adminApi.setWhitelistUserLimit).not.toHaveBeenCalled();
+        expect(panel.webview.html).toContain('无权访问管理员页面');
     });
 
     it('connects an admin container through the shared SSH config and sidebar connection handler', async () => {
@@ -3772,8 +3853,9 @@ function createAdminApi(): AdminRestApi {
         })),
         getContainerLimit: vi.fn(async () => ({ container_limit: 4, cpu: 2, memory: 4, cpu_r: 1, memory_r: 2, delete_failed_container: true })),
         setContainerLimit: vi.fn(async () => ({ container_limit: 4, cpu: 2, memory: 4, cpu_r: 1, memory_r: 2, delete_failed_container: true })),
-        addWhitelistUser: vi.fn(async () => ({ user_id: 'user-3' })),
-        listWhitelistUsers: vi.fn(async () => ({ user_ids: ['user-3'] })),
+        addWhitelistUser: vi.fn(async request => ({ user_id: request.user_id, container_limit: request.container_limit ?? 3 })),
+        listWhitelistUsers: vi.fn(async () => [{ user_id: 'user-3', container_limit: 3 }]),
+        setWhitelistUserLimit: vi.fn(async request => ({ user_id: request.user_id, container_limit: request.container_limit })),
         deleteWhitelistUser: vi.fn(async () => undefined),
         addAdminUser: vi.fn(async () => ({ user_id: 'admin-2' })),
         listAdminUsers: vi.fn(async () => ({ user_ids: ['admin-2'] })),

@@ -15,6 +15,8 @@ import {
     UploadImageFileInput,
     VolumeStatusResponse,
     HistoryRecordResponse,
+    WhitelistUserCreateRequest,
+    WhitelistUserLimitRequest,
 } from './api/models';
 import { AdminRestApi, formatRestClientError, RestClient, RestClientError, REST_ERROR_CODES, UserRestApi } from './api/restClient';
 import {
@@ -371,6 +373,7 @@ export class AdminPanel implements vscode.Disposable {
         }
 
         let operationSucceeded = false;
+        let operationDetails: Record<string, unknown> | undefined;
         try {
             this.operationInFlight = true;
             this.operationGeneration = generation;
@@ -440,13 +443,21 @@ export class AdminPanel implements vscode.Disposable {
                 operationSucceeded = true;
                 return;
             }
-            const changed = await this.executeAction(adminApi, message, panel, generation, () => {
-                deferCompletion = true;
-                this.clearOperation(panel, generation);
-                if (requestKey) {
-                    this.deferredRequestIds.add(requestKey);
-                }
-            }, requestId);
+            const changed = await this.executeAction(
+                adminApi,
+                message,
+                panel,
+                generation,
+                () => {
+                    deferCompletion = true;
+                    this.clearOperation(panel, generation);
+                    if (requestKey) {
+                        this.deferredRequestIds.add(requestKey);
+                    }
+                },
+                requestId,
+                details => { operationDetails = details; },
+            );
             if (changed) {
                 await this.refresh(panel, generation, false, true);
             }
@@ -458,7 +469,14 @@ export class AdminPanel implements vscode.Disposable {
         } finally {
             if (!deferCompletion) {
                 this.flushPendingAdminUpdate(panel, generation);
-                this.completeOperation(panel, generation, message.command, requestId, message.command === 'openContainerVolume' ? operationSucceeded : undefined);
+                this.completeOperation(
+                    panel,
+                    generation,
+                    message.command,
+                    requestId,
+                    message.command === 'openContainerVolume' ? operationSucceeded : undefined,
+                    operationDetails,
+                );
                 this.clearOperation(panel, generation);
             }
         }
@@ -695,6 +713,7 @@ export class AdminPanel implements vscode.Disposable {
         generation: number,
         deferCompletion?: () => void,
         requestId?: string,
+        setOperationDetails?: (details: Record<string, unknown>) => void,
     ): Promise<boolean> {
         switch (message.command) {
             case 'uploadImage':
@@ -831,8 +850,13 @@ export class AdminPanel implements vscode.Disposable {
                 await this.connectContainer(requireText(message.serviceId, '服务 ID 不能为空'), panel, generation);
                 return false;
             case 'addWhitelistUser':
-                await adminApi.addWhitelistUser({ user_id: requireText(message.user_id, '用户 ID 不能为空') });
+                await adminApi.addWhitelistUser(toWhitelistUserCreateRequest(message));
                 return true;
+            case 'setWhitelistUserLimit': {
+                const updated = await adminApi.setWhitelistUserLimit(toWhitelistUserLimitRequest(message));
+                setOperationDetails?.({ userId: updated.user_id, containerLimit: updated.container_limit });
+                return true;
+            }
             case 'deleteWhitelistUser':
                 await adminApi.deleteWhitelistUser({ user_id: requireText(message.userId, '用户 ID 不能为空') });
                 return true;
@@ -1601,7 +1625,14 @@ export class AdminPanel implements vscode.Disposable {
         }
     }
 
-    private completeOperation(panel: vscode.WebviewPanel, generation: number, action: string, requestId?: string, succeeded?: boolean): void {
+    private completeOperation(
+        panel: vscode.WebviewPanel,
+        generation: number,
+        action: string,
+        requestId?: string,
+        succeeded?: boolean,
+        details?: Record<string, unknown>,
+    ): void {
         if (!this.isActive(panel, generation)) {
             return;
         }
@@ -1610,6 +1641,7 @@ export class AdminPanel implements vscode.Disposable {
             action,
             ...(succeeded === undefined ? {} : { succeeded }),
             ...(requestId ? { requestId } : {}),
+            ...details,
         };
         if (action === 'openContainerVolume' && succeeded !== undefined && !this.webviewReady) {
             this.pendingVolumeOperationComplete = { action, requestId, succeeded };
@@ -1902,6 +1934,7 @@ const ADMIN_ACTIONS = new Set([
     'containerAction',
     'connectContainer',
     'addWhitelistUser',
+    'setWhitelistUserLimit',
     'deleteWhitelistUser',
     'addAdminUser',
     'deleteAdminUser',
@@ -1974,7 +2007,7 @@ async function loadAdminData(adminApi: AdminRestApi, logger?: PanelLogger): Prom
         stats,
         limit,
         renewSettings,
-        whitelistUsers: whitelistUsers.user_ids,
+        whitelistUsers,
         adminUsers: adminUsers.user_ids,
     };
 }
@@ -2225,6 +2258,21 @@ function parseGiteeRepositoryUrl(value: string): Pick<AdminCreateContainerReques
         gitee_user: parsed.user,
         gitee_repository: parsed.repository,
         gitee_url: parsed.url,
+    };
+}
+
+function toWhitelistUserCreateRequest(message: Record<string, unknown>): WhitelistUserCreateRequest {
+    const containerLimit = optionalNonNegativeInteger(message.container_limit, '可用容器数量限制');
+    return {
+        user_id: requireText(message.user_id, '用户 ID 不能为空'),
+        ...(containerLimit === undefined ? {} : { container_limit: containerLimit }),
+    };
+}
+
+function toWhitelistUserLimitRequest(message: Record<string, unknown>): WhitelistUserLimitRequest {
+    return {
+        user_id: requireText(message.userId, '用户 ID 不能为空'),
+        container_limit: requireNonNegativeInteger(message.container_limit, '可用容器数量限制'),
     };
 }
 

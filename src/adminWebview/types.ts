@@ -3,6 +3,7 @@ import type {
     AdminStateResponse,
     ContainerLimitResponse,
     ImageListItem,
+    WhitelistUserResponse,
 } from '../api/models';
 import type {
     DataPivotAggregate,
@@ -59,7 +60,7 @@ export interface AdminPanelState {
     stats?: AdminStateResponse;
     limit?: ContainerLimitResponse;
     renewSettings?: AdminRenewSettingsState;
-    whitelistUsers: string[];
+    whitelistUsers: WhitelistUserResponse[];
     adminUsers: string[];
     volume?: AdminVolumeState;
     dataPivot?: AdminDataPivotState;

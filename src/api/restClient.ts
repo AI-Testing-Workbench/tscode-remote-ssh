@@ -49,6 +49,9 @@ import {
     UserIdsResponse,
     UserMutationResponse,
     VolumeStatusResponse,
+    WhitelistUserCreateRequest,
+    WhitelistUserLimitRequest,
+    WhitelistUserResponse,
 } from './models';
 
 export const DEFAULT_REST_TIMEOUT_MS = 15_000;
@@ -207,8 +210,9 @@ export interface AdminRestApi {
     getState(): Promise<AdminStateResponse>;
     getContainerLimit(): Promise<ContainerLimitResponse>;
     setContainerLimit(request: ContainerLimitRequest): Promise<ContainerLimitResponse>;
-    addWhitelistUser(request: UserIdRequest): Promise<UserMutationResponse>;
-    listWhitelistUsers(): Promise<UserIdsResponse>;
+    addWhitelistUser(request: WhitelistUserCreateRequest): Promise<WhitelistUserResponse>;
+    listWhitelistUsers(): Promise<WhitelistUserResponse[]>;
+    setWhitelistUserLimit(request: WhitelistUserLimitRequest): Promise<WhitelistUserResponse>;
     deleteWhitelistUser(request: UserIdRequest): Promise<void>;
     addAdminUser(request: UserIdRequest): Promise<UserMutationResponse>;
     listAdminUsers(): Promise<UserIdsResponse>;
@@ -481,8 +485,9 @@ export class RestClient {
             getState: () => this.requestJson<AdminStateResponse>('GET', '/admin/state'),
             getContainerLimit: () => this.requestJson<ContainerLimitResponse>('GET', '/admin/containers/limit'),
             setContainerLimit: request => this.requestJson<ContainerLimitResponse>('POST', '/admin/containers/limit', { jsonBody: request }),
-            addWhitelistUser: request => this.requestJson<UserMutationResponse>('POST', '/admin/whitelist-users', { jsonBody: request }),
-            listWhitelistUsers: () => this.requestJson<UserIdsResponse>('GET', '/admin/whitelist-users'),
+            addWhitelistUser: request => this.requestJson<WhitelistUserResponse>('POST', '/admin/whitelist-users', { jsonBody: request }),
+            listWhitelistUsers: () => this.requestJson<WhitelistUserResponse[]>('GET', '/admin/whitelist-users'),
+            setWhitelistUserLimit: request => this.requestJson<WhitelistUserResponse>('POST', '/admin/whitelist-users/limit', { jsonBody: request }),
             deleteWhitelistUser: request => this.requestNoContent('POST', '/admin/whitelist-users/delete', { jsonBody: request }),
             addAdminUser: request => this.requestJson<UserMutationResponse>('POST', '/admin/admin-users', { jsonBody: request }),
             listAdminUsers: () => this.requestJson<UserIdsResponse>('GET', '/admin/admin-users'),

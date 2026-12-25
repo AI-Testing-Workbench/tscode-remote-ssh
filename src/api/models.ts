@@ -127,7 +127,7 @@ export interface AdminCheckRequest {
 
 export interface AdminCheckResponse {
     admin: boolean;
-    limit: 'user' | 'repository' | 'none';
+    limit: 'user' | 'repository' | 'whitelist' | 'none';
 }
 
 export type PublicFileSyncDirection = 'upload' | 'download';
@@ -344,6 +344,19 @@ export interface UserIdsResponse {
 
 export interface UserMutationResponse {
     user_id: string;
+}
+
+export interface WhitelistUserResponse {
+    user_id: string;
+    container_limit: number;
+}
+
+export interface WhitelistUserCreateRequest extends UserIdRequest {
+    container_limit?: number;
+}
+
+export interface WhitelistUserLimitRequest extends UserIdRequest {
+    container_limit: number;
 }
 
 export interface ErrorResponse {

@@ -119,9 +119,12 @@ function renderTabContent(state: AdminPanelState): string {
         case 'volume':
             return renderVolumeTab(state.volume);
         case 'whitelist':
-            return renderUsersTab('whitelist', '白名单用户', state.whitelistUsers, state.search);
+            return renderUsersTab('whitelist', '白名单用户', state.whitelistUsers.map(user => ({
+                userId: user.user_id,
+                containerLimit: user.container_limit,
+            })), state.search);
         case 'adminUsers':
-            return renderUsersTab('admin', '管理员用户', state.adminUsers, state.search);
+            return renderUsersTab('admin', '管理员用户', state.adminUsers.map(userId => ({ userId })), state.search);
         case 'dataPivot':
             return renderDataPivotTab(state.dataPivot);
     }
@@ -890,10 +893,24 @@ function containerActionButton(container: AdminContainerResponse, action: string
     return `<button class="small-button" type="button" data-action="containerAction" data-service-id="${escapeAttribute(container.service_id)}" data-container-action="${action}" ${disabled ? 'disabled' : ''}>${label}</button>`;
 }
 
-function renderUsersTab(kind: 'whitelist' | 'admin', title: string, users: string[], search = ''): string {
+function renderUsersTab(
+    kind: 'whitelist' | 'admin',
+    title: string,
+    users: Array<{ userId: string; containerLimit?: number }>,
+    search = '',
+): string {
     const addAction = kind === 'whitelist' ? 'addWhitelistUser' : 'addAdminUser';
     const deleteAction = kind === 'whitelist' ? 'deleteWhitelistUser' : 'deleteAdminUser';
-    const rows = users.map(userId => `<article class="resource-row searchable" data-patch-key="${kind}-user:${escapeAttribute(userId)}" data-search-text="${escapeAttribute(userId)}" data-sort-user_id="${escapeAttribute(userId)}"><div class="resource-main"><strong>${escapeHtml(userId)}</strong><span>${kind === 'whitelist' ? '白名单用户' : '管理员用户'}</span></div><button class="small-button danger-button" type="button" data-action="${deleteAction}" data-user-id="${escapeAttribute(userId)}">删除</button></article>`).join('');
+    const rows = users.map(user => {
+        const limitControls = kind === 'whitelist'
+            ? `<div class="whitelist-limit-controls">
+                <span class="whitelist-limit-label">可用容器数量限制:</span>
+                <input class="inline-number whitelist-limit-input" data-field="container_limit" data-persist-key="whitelist.limit.${escapeAttribute(user.userId)}.container_limit" data-default-value="${user.containerLimit}" data-whitelist-user-id="${escapeAttribute(user.userId)}" type="number" min="0" step="1" value="${user.containerLimit}" aria-label="${escapeAttribute(user.userId)} 可用容器数量限制">
+                <button class="small-button" type="button" data-action="setWhitelistUserLimit" data-user-id="${escapeAttribute(user.userId)}">更改</button>
+            </div>`
+            : '';
+        return `<article class="resource-row searchable" data-patch-key="${kind}-user:${escapeAttribute(user.userId)}" data-search-text="${escapeAttribute(user.userId)}" data-sort-user_id="${escapeAttribute(user.userId)}"><div class="resource-main"><strong>${escapeHtml(user.userId)}</strong><span>${kind === 'whitelist' ? '白名单用户' : '管理员用户'}</span></div>${limitControls}<button class="small-button danger-button" type="button" data-action="${deleteAction}" data-user-id="${escapeAttribute(user.userId)}">删除</button></article>`;
+    }).join('');
     const emptySearch = users.length ? '<p class="empty-message" data-empty-search hidden>没有匹配的用户</p>' : '';
     return `<section class="tab-panel" data-tab-panel data-patch-key="tab-${kind}" aria-labelledby="${kind}-tab">
         <div class="section-heading"><h2 id="${kind}-tab">${title} <span class="count-badge tag">${users.length} 位</span></h2></div>
@@ -901,6 +918,7 @@ function renderUsersTab(kind: 'whitelist' | 'admin', title: string, users: strin
             <summary class="collapsible-summary"><strong>添加用户</strong><span>添加新的${title}</span><span class="collapse-chevron" aria-hidden="true"></span></summary>
             <div class="user-form-body">
                 <label>用户 ID<input data-field="user_id" data-persist-key="${kind}.user_id" type="text" placeholder="10001"></label>
+                ${kind === 'whitelist' ? '<label>可用容器数量限制<input data-field="container_limit" data-persist-key="whitelist.new.container_limit" type="number" min="0" step="1" placeholder="数量为 0 表示无限制"></label>' : ''}
                 <button class="primary-button" type="button" data-action="${addAction}">添加</button>
             </div>
         </details>
@@ -1250,6 +1268,9 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 .resource-items[hidden], .resource-row[hidden], .empty-message[hidden] { display: none !important; }
 .resource-row { min-width: 0; padding: 14px; }
 .user-list .resource-row { display: flex; align-items: center; gap: 12px; }
+.whitelist-limit-controls { display: flex; align-items: center; gap: 7px; }
+.whitelist-limit-label { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.whitelist-limit-input { width: 100px; }
 .user-list .resource-main { flex: 1 1 auto; }
 .resource-main { display: grid; flex: 1 1 220px; gap: 4px; min-width: 0; }
 .resource-main strong { overflow-wrap: anywhere; font-size: 13px; }
@@ -1354,6 +1375,9 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
     .upload-actions-row { justify-content: flex-start; }
     .user-form-body { align-items: stretch; flex-direction: column; }
     .user-form-body .primary-button { align-self: flex-end; }
+    .user-list .resource-row { flex-wrap: wrap; }
+    .whitelist-limit-controls { flex: 1 1 100%; }
+    .whitelist-limit-input { flex: 1 1 auto; width: auto; }
     .pagination { margin-left: 0; }
 }
 @media (max-width: 520px) {

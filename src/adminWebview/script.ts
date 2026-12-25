@@ -1588,6 +1588,23 @@ window.addEventListener('message', event => {
     if (!message || typeof message !== 'object') return;
     if (message.command !== 'operationComplete') return;
 
+    if (message.action === 'setWhitelistUserLimit' && typeof message.userId === 'string'
+        && typeof message.containerLimit === 'number' && Number.isInteger(message.containerLimit) && message.containerLimit >= 0) {
+        const persistKey = 'whitelist.limit.' + message.userId + '.container_limit';
+        const saved = getSavedState();
+        const fields = { ...(saved.fields && typeof saved.fields === 'object' ? saved.fields : {}) };
+        const editedFields = { ...(saved.editedFields && typeof saved.editedFields === 'object' ? saved.editedFields : {}) };
+        delete fields[persistKey];
+        delete editedFields[persistKey];
+        vscode.setState({ ...saved, fields, editedFields });
+        const input = Array.from(document.querySelectorAll('[data-whitelist-user-id]'))
+            .find(field => field.getAttribute('data-whitelist-user-id') === message.userId);
+        if (input) {
+            input.value = String(message.containerLimit);
+            input.setAttribute('data-default-value', String(message.containerLimit));
+        }
+    }
+
     const matchesVolumeIntent = message.action === 'openContainerVolume' && volumeReturnIntent?.requestId === message.requestId;
     if (matchesVolumeIntent) {
         if (message.succeeded !== true || !volumeActionRendered) {

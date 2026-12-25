@@ -358,6 +358,7 @@ function createFormDocument(
     outside: FakeElement;
     submitLabel: FakeElement;
     whitelistUserId: FakeElement;
+    whitelistLimit: FakeElement;
     autoTestId: FakeElement;
     sourceBusinessId: FakeElement;
     taskType: FakeElement;
@@ -464,6 +465,14 @@ function createFormDocument(
     const createButton = new FakeElement('button', { 'data-action': 'createContainer' });
     const whitelistForm = new FakeElement('div', { 'data-form': 'whitelistUser' });
     const whitelistUserId = new FakeElement('input', { 'data-field': 'user_id', 'data-persist-key': 'whitelist.user_id', type: 'text' });
+    const whitelistLimit = new FakeElement('input', {
+        'data-field': 'container_limit',
+        'data-persist-key': 'whitelist.limit.user-1.container_limit',
+        'data-default-value': '3',
+        'data-whitelist-user-id': 'user-1',
+        type: 'number',
+        value: '3',
+    });
     const renewSettingsForm = new FakeElement('section', { 'data-form': 'setRenewSettings' });
     const renewalTime = new FakeElement('input', { 'data-field': 'renew_time', 'data-persist-key': 'renew.renew_time', type: 'number', value: '24' });
     const renewalMax = new FakeElement('input', { 'data-field': 'renew_max', 'data-persist-key': 'renew.renew_max', type: 'number', value: '3' });
@@ -508,6 +517,7 @@ function createFormDocument(
     form.appendChild(createButton);
     form.appendChild(submitLabel);
     whitelistForm.appendChild(whitelistUserId);
+    whitelistForm.appendChild(whitelistLimit);
     renewSettingsForm.appendChild(renewalTime);
     renewSettingsForm.appendChild(renewalMax);
     document.appendChild(form);
@@ -548,6 +558,7 @@ function createFormDocument(
         outside,
         submitLabel,
         whitelistUserId,
+        whitelistLimit,
         autoTestId,
         sourceBusinessId,
         taskType,
@@ -1102,6 +1113,28 @@ describe('Admin Webview state', () => {
         expect(latestDefaults.memoryRequest.value).toBe('');
         expect(latestDefaults.cpu.value).toBe('1.5');
         expect(latestDefaults.memory.value).toBe('');
+    });
+
+    it('replaces a saved whitelist limit draft with the successful server value', () => {
+        const form = createFormDocument();
+        const persistKey = 'whitelist.limit.user-1.container_limit';
+        const runtime = runScript(form.document, {
+            fields: { [persistKey]: '4' },
+            editedFields: { [persistKey]: true },
+        });
+        expect(form.whitelistLimit.value).toBe('4');
+
+        runtime.dispatchMessage({
+            command: 'operationComplete',
+            action: 'setWhitelistUserLimit',
+            userId: 'user-1',
+            containerLimit: 7,
+        });
+
+        expect(form.whitelistLimit.value).toBe('7');
+        expect(form.whitelistLimit.getAttribute('data-default-value')).toBe('7');
+        expect(runtime.getState().fields).not.toHaveProperty(persistKey);
+        expect(runtime.getState().editedFields).not.toHaveProperty(persistKey);
     });
 
     it('preserves the global limit form draft across background refreshes', () => {
