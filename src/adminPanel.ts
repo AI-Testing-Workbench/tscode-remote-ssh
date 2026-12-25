@@ -8,6 +8,7 @@ import {
     AdminCreateContainerRequest,
     ContainerCreationTypeValue,
     ContainerLimitRequest,
+    ContainerLimitResponse,
     ExpirationRequest,
     ImageDeleteRequest,
     RenewSettingsRequest,
@@ -39,6 +40,7 @@ import { getRemoteSettings, RemoteSettings } from './settings';
 import { UserIdProvider } from './user';
 import { parseGiteeRepositoryUrl as parseRepositoryUrl } from './giteeRepository';
 import { renderAdminChromeContent, renderAdminContent, renderAdminPage, renderContainerMetadata, renderContainerRecord } from './adminWebview/view';
+import { isValidContainerLimitResponse } from './adminWebview/resourceLimits';
 import { ADMIN_DEFAULT_IMAGE_GROUPS, containerTypeOf } from './adminWebview/containerTypes';
 import { showCopyableErrorMessage } from './copyableErrorMessage';
 import { isContainerCreationCancelled, showContainerCreationCancelled } from './containerCreationNotifications';
@@ -780,7 +782,14 @@ export class AdminPanel implements vscode.Disposable {
                 }
                 return true;
             case 'setLimit':
-                await adminApi.setContainerLimit(toLimitRequest(message));
+                {
+                    const currentLimit = requireCurrentContainerLimit(this.state.limit);
+                    const request = toLimitRequest(message);
+                    await adminApi.setContainerLimit({
+                        ...request,
+                        delete_failed_container: currentLimit.delete_failed_container,
+                    });
+                }
                 return true;
             case 'setRenewSettings':
                 try {
@@ -793,10 +802,7 @@ export class AdminPanel implements vscode.Disposable {
                 }
             case 'toggleFailedContainerDeletion':
                 {
-                    const limit = this.state.limit;
-                    if (!limit) {
-                        throw new Error('未读取到失败容器自动删除设置，请刷新后重试');
-                    }
+                    const limit = requireCurrentContainerLimit(this.state.limit);
                     const enabled = !limit.delete_failed_container;
                     if (enabled) {
                         const confirmed = await confirmAction(
@@ -811,6 +817,8 @@ export class AdminPanel implements vscode.Disposable {
                         container_limit: limit.container_limit,
                         cpu: limit.cpu,
                         memory: limit.memory,
+                        cpu_r: limit.cpu_r,
+                        memory_r: limit.memory_r,
                         delete_failed_container: enabled,
                     });
                 }
@@ -1943,13 +1951,17 @@ async function loadAdminData(adminApi: AdminRestApi, logger?: PanelLogger): Prom
         settings => ({ status: 'ready' as const, ...settings }),
         error => ({ status: 'error' as const, error: getRenewSettingsErrorMessage(error) }),
     );
+    const limitRequest = request('容器数量限制', () => adminApi.getContainerLimit()).then(
+        limit => isValidContainerLimitResponse(limit) ? limit : undefined,
+        () => undefined,
+    );
     const [images, defaultImages, containers, orphanContainers, stats, limit, renewSettings, whitelistUsers, adminUsers] = await Promise.all([
         request('镜像列表', () => adminApi.listImages()),
         request('默认镜像', () => loadDefaultImages(adminApi)),
         request('容器列表', () => adminApi.listContainers()),
         request('孤儿容器列表', () => adminApi.listOrphanContainers()),
         request('服务状态', () => adminApi.getState()),
-        request('容器数量限制', () => adminApi.getContainerLimit()),
+        limitRequest,
         renewSettingsRequest,
         request('白名单用户列表', () => adminApi.listWhitelistUsers()),
         request('管理员用户列表', () => adminApi.listAdminUsers()),
@@ -2181,17 +2193,25 @@ function toAdminCreateRequest(message: Record<string, unknown>): AdminCreateCont
         }
     }
     const expiration = optionalNonNegativeInteger(message.expiration_hours, '有效期');
-    const cpu = optionalPositiveNumber(message.cpu, 'CPU');
-    const memory = optionalPositiveInteger(message.memory, '内存');
+    const cpu = requirePositiveNumber(message.cpu, 'CPU 最大限制');
+    const memory = requireSafePositiveInteger(message.memory, '内存最大限制');
+    const cpuRequest = optionalPositiveNumber(message.cpu_r, 'CPU 默认分配');
+    const memoryRequest = optionalSafePositiveInteger(message.memory_r, '内存默认分配');
+    const effectiveCpuRequest = cpuRequest ?? cpu;
+    const effectiveMemoryRequest = memoryRequest ?? memory;
+    if (effectiveCpuRequest > cpu) {
+        throw new AdminPanelInputValidationError('CPU 默认分配不得超过 CPU 最大限制');
+    }
+    if (effectiveMemoryRequest > memory) {
+        throw new AdminPanelInputValidationError('内存默认分配不得超过内存最大限制');
+    }
     if (expiration !== undefined) {
         request.expiration_hours = expiration;
     }
-    if (cpu !== undefined) {
-        request.cpu = cpu;
-    }
-    if (memory !== undefined) {
-        request.memory = memory;
-    }
+    request.cpu = cpu;
+    request.memory = memory;
+    request.cpu_r = effectiveCpuRequest;
+    request.memory_r = effectiveMemoryRequest;
     return request;
 }
 
@@ -2209,11 +2229,30 @@ function parseGiteeRepositoryUrl(value: string): Pick<AdminCreateContainerReques
 }
 
 function toLimitRequest(message: Record<string, unknown>): ContainerLimitRequest {
+    const cpu = requirePositiveNumber(message.cpu, 'CPU 最大限制');
+    const memory = requireSafePositiveInteger(message.memory, '内存最大限制');
+    const cpuRequest = requirePositiveNumber(message.cpu_r, 'CPU 默认分配');
+    const memoryRequest = requireSafePositiveInteger(message.memory_r, '内存默认分配');
+    if (cpuRequest > cpu) {
+        throw new AdminPanelInputValidationError('CPU 默认分配不得超过 CPU 最大限制');
+    }
+    if (memoryRequest > memory) {
+        throw new AdminPanelInputValidationError('内存默认分配不得超过内存最大限制');
+    }
     return {
         container_limit: requireNonNegativeInteger(message.container_limit, '数量上限'),
-        cpu: requirePositiveNumber(message.cpu, 'CPU'),
-        memory: requirePositiveInteger(message.memory, '内存'),
+        cpu,
+        memory,
+        cpu_r: cpuRequest,
+        memory_r: memoryRequest,
     };
+}
+
+function requireCurrentContainerLimit(limit: ContainerLimitResponse | undefined): ContainerLimitResponse {
+    if (!isValidContainerLimitResponse(limit)) {
+        throw new AdminPanelInputValidationError('全局资源配置不可用，请刷新后重试');
+    }
+    return limit;
 }
 
 function toRenewSettingsRequest(message: Record<string, unknown>): RenewSettingsRequest {
@@ -2229,6 +2268,13 @@ function requireSafePositiveInteger(value: unknown, label: string): number {
         throw new AdminPanelInputValidationError(`${label}必须是正整数`);
     }
     return number;
+}
+
+function optionalSafePositiveInteger(value: unknown, label: string): number | undefined {
+    if (isBlank(value)) {
+        return undefined;
+    }
+    return requireSafePositiveInteger(value, label);
 }
 
 function getRenewSettingsErrorMessage(error: unknown): string {
@@ -2334,21 +2380,6 @@ function optionalNonNegativeInteger(value: unknown, label: string): number | und
         return undefined;
     }
     return requireNonNegativeInteger(value, label);
-}
-
-function requirePositiveInteger(value: unknown, label: string): number {
-    const number = requireNumber(value, label);
-    if (!Number.isInteger(number) || number <= 0) {
-        throw new AdminPanelInputValidationError(`${label}必须是大于 0 的整数`);
-    }
-    return number;
-}
-
-function optionalPositiveInteger(value: unknown, label: string): number | undefined {
-    if (isBlank(value)) {
-        return undefined;
-    }
-    return requirePositiveInteger(value, label);
 }
 
 function optionalInteger(value: unknown, label: string): number | undefined {

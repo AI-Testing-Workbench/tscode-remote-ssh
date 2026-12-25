@@ -560,6 +560,8 @@ describe('AdminPanel', () => {
             container_limit: 4,
             cpu: 2,
             memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
             delete_failed_container: deleteFailedContainer,
         }));
         adminApi.setContainerLimit = vi.fn(async request => {
@@ -570,6 +572,8 @@ describe('AdminPanel', () => {
                 container_limit: 4,
                 cpu: 2,
                 memory: 4,
+                cpu_r: 1,
+                memory_r: 2,
                 delete_failed_container: deleteFailedContainer,
             };
         });
@@ -582,6 +586,8 @@ describe('AdminPanel', () => {
             container_limit: 4,
             cpu: 2,
             memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
             delete_failed_container: false,
         });
         expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -598,6 +604,8 @@ describe('AdminPanel', () => {
             container_limit: 4,
             cpu: 2,
             memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
             delete_failed_container: false,
         }));
         const adminPanel = createPanel({ adminApiFactory: vi.fn(() => adminApi) });
@@ -624,6 +632,8 @@ describe('AdminPanel', () => {
             container_limit: 4,
             cpu: 2,
             memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
             delete_failed_container: deleteFailedContainer,
         }));
         adminApi.setContainerLimit = vi.fn(async request => {
@@ -634,6 +644,8 @@ describe('AdminPanel', () => {
                 container_limit: 4,
                 cpu: 2,
                 memory: 4,
+                cpu_r: 1,
+                memory_r: 2,
                 delete_failed_container: deleteFailedContainer,
             };
         });
@@ -647,6 +659,8 @@ describe('AdminPanel', () => {
             container_limit: 4,
             cpu: 2,
             memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
             delete_failed_container: true,
         });
         expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -1422,7 +1436,7 @@ describe('AdminPanel', () => {
                 whitelist_count: 4,
                 admin_count: 2,
             },
-            limit: { container_limit: 4, cpu: 2, memory: 4, delete_failed_container: true },
+            limit: { container_limit: 4, cpu: 2, memory: 4, cpu_r: 1, memory_r: 2, delete_failed_container: true },
             whitelistUsers: [],
             adminUsers: [],
         };
@@ -1441,11 +1455,22 @@ describe('AdminPanel', () => {
         expect(html).toContain('data-custom-select');
         expect(html).toContain('@keyframes panel-enter');
         expect(html).toContain('prefers-reduced-motion: reduce');
-        expect(html).toContain('CPU (当前值: 2 核)');
-        expect(html).toContain('内存 (当前值: 4 Gi)');
-        expect(html).toContain('data-default-value="2" type="number" step="1" value="2"');
-        expect(html).toContain('data-persist-key="limit.cpu" type="number" step="1" value="2"');
-        expect(html).toContain('data-default-value="4" type="number" min="1" step="1" value="4"');
+        expect(html).toContain('@media (max-width: 1120px)');
+        expect(html).toContain('CPU 默认分配 (当前值: 1 核)');
+        expect(html).toContain('CPU 最大限制 (当前值: 2 核)');
+        expect(html).toContain('内存默认分配 (当前值: 2 Gi)');
+        expect(html).toContain('内存最大限制 (当前值: 4 Gi)');
+        expect(html).toContain('data-default-value="1" type="number" min="0" step="any" placeholder="留空时使用 CPU 最大限制" value="1"');
+        expect(html).toContain('data-persist-key="limit.cpu" type="number" min="0" step="any" required value="2"');
+        expect(html).toContain('data-default-value="4" type="number" min="1" step="1" required value="4"');
+        expect(html.indexOf('data-field="cpu_r" data-persist-key="limit.cpu_r"')).toBeLessThan(html.indexOf('data-field="memory_r" data-persist-key="limit.memory_r"'));
+        expect(html.indexOf('data-field="memory_r" data-persist-key="limit.memory_r"')).toBeLessThan(html.indexOf('data-field="cpu" data-persist-key="limit.cpu"'));
+        expect(html.indexOf('data-field="memory_r" data-persist-key="limit.memory_r"')).toBeLessThan(html.indexOf('data-field="memory" data-persist-key="limit.memory"'));
+        expect(html.indexOf('data-field="memory" data-persist-key="limit.memory"')).toBeLessThan(html.indexOf('data-field="container_limit" data-persist-key="limit.container_limit"'));
+        expect(html).toContain('CPU 默认分配 (核)<input data-field="cpu_r" data-persist-key="create.cpu_r" data-default-value="1" type="number" min="0" step="any" placeholder="留空时使用 CPU 最大限制"');
+        expect(html).toContain('内存默认分配 (Gi)<input data-field="memory_r" data-persist-key="create.memory_r" data-default-value="2" type="number" min="1" step="1" placeholder="留空时使用内存最大限制"');
+        expect(html.indexOf('data-field="cpu_r" data-persist-key="create.cpu_r"')).toBeLessThan(html.indexOf('data-field="cpu" data-persist-key="create.cpu"'));
+        expect(html.indexOf('data-field="memory_r" data-persist-key="create.memory_r"')).toBeLessThan(html.indexOf('data-field="memory" data-persist-key="create.memory"'));
         expect(html).not.toContain('当前使用');
         expect(html).not.toContain('default-separator');
         expect(html).not.toContain('status-dot');
@@ -1494,7 +1519,9 @@ describe('AdminPanel', () => {
         expect(html).not.toContain('data-action="clearSearch"');
         expectPersistedFields(html, [
             'limit.container_limit',
+            'limit.cpu_r',
             'limit.cpu',
+            'limit.memory_r',
             'limit.memory',
             'create.user_id',
             'create.giteeMode',
@@ -1516,6 +1543,8 @@ describe('AdminPanel', () => {
             'create.source_business_id',
             'create.task_type',
             'create.expiration_hours',
+            'create.cpu_r',
+            'create.memory_r',
             'create.cpu',
             'create.memory',
             'create.skip_git',
@@ -1690,7 +1719,9 @@ describe('AdminPanel', () => {
         expect(userHtml).toContain('<details class="inline-form user-form collapsible-card" data-form="whitelistUser" open>');
         expectPersistedFields(userHtml, [
             'limit.container_limit',
+            'limit.cpu_r',
             'limit.cpu',
+            'limit.memory_r',
             'limit.memory',
             'whitelist.user_id',
         ]);
@@ -1712,7 +1743,9 @@ describe('AdminPanel', () => {
         }, 'nonce', 'vscode-resource://test');
         expectPersistedFields(imageHtml, [
             'limit.container_limit',
+            'limit.cpu_r',
             'limit.cpu',
+            'limit.memory_r',
             'limit.memory',
             'upload.registry',
             'upload.namespace',
@@ -1862,7 +1895,280 @@ describe('AdminPanel', () => {
             user_id: 'user-5',
             type: 'testagent_cloud',
             skip_git: false,
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
         });
+    });
+
+    it('submits explicit resource limits and falls back to maximums for blank defaults', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const initializationPoller = { initialize: vi.fn(async () => undefined) };
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi, initializationPoller });
+
+        await adminPanel.open();
+        await send(panel, {
+            command: 'createContainer',
+            user_id: 'user-5',
+            giteeMode: 'none',
+            cpu_r: '0.75',
+            cpu: '1.5',
+            memory_r: '3',
+            memory: '4',
+        });
+        await send(panel, {
+            command: 'createContainer',
+            user_id: 'user-6',
+            giteeMode: 'from',
+            from: 'service-source',
+            cpu_r: '  ',
+            cpu: '1.25',
+            memory_r: '',
+            memory: '5',
+        });
+
+        expect(adminApi.createContainer).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            cpu_r: 0.75,
+            cpu: 1.5,
+            memory_r: 3,
+            memory: 4,
+        }));
+        expect(adminApi.createContainer).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            cpu_r: 1.25,
+            cpu: 1.25,
+            memory_r: 5,
+            memory: 5,
+        }));
+    });
+
+    it('blocks global resource saves when submitted defaults exceed maximums', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, {
+            command: 'setLimit',
+            container_limit: '4',
+            cpu_r: '2.1',
+            cpu: '2',
+            memory_r: '2',
+            memory: '4',
+        });
+
+        expect(adminApi.setContainerLimit).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('CPU 默认分配不得超过 CPU 最大限制');
+    });
+
+    it.each([
+        ['CPU default', { cpu_r: ' ' }, 'CPU 默认分配必须是数字'],
+        ['CPU maximum', { cpu: '' }, 'CPU 最大限制必须是数字'],
+        ['memory default', { memory_r: '' }, '内存默认分配必须是数字'],
+        ['memory maximum', { memory: '' }, '内存最大限制必须是数字'],
+    ] as const)('requires the global %s resource field', async (_field, resourceFields, expectedError) => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, {
+            command: 'setLimit',
+            container_limit: '4',
+            cpu_r: '1',
+            cpu: '2',
+            memory_r: '2',
+            memory: '4',
+            ...resourceFields,
+        });
+
+        expect(adminApi.setContainerLimit).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expectedError);
+    });
+
+    it.each([
+        ['non-finite CPU maximum', { cpu: 'Infinity' }, 'CPU 最大限制必须是数字'],
+        ['negative CPU maximum', { cpu: '-1' }, 'CPU 最大限制必须是大于 0 的数字'],
+        ['zero CPU default', { cpu_r: '0' }, 'CPU 默认分配必须是大于 0 的数字'],
+        ['fractional memory maximum', { memory: '2.5' }, '内存最大限制必须是正整数'],
+        ['non-finite memory default', { memory_r: 'Infinity' }, '内存默认分配必须是数字'],
+        ['non-numeric memory default', { memory_r: 'not-a-number' }, '内存默认分配必须是数字'],
+    ] as const)('rejects invalid global resource values: %s', async (_caseName, resourceFields, expectedError) => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, {
+            command: 'setLimit',
+            container_limit: '4',
+            cpu_r: '1',
+            cpu: '2',
+            memory_r: '2',
+            memory: '4',
+            ...resourceFields,
+        });
+
+        expect(adminApi.setContainerLimit).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expectedError);
+    });
+
+    it('surfaces backend errors from saving the complete global resource configuration', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.setContainerLimit = vi.fn(async () => { throw new Error('limit save failed'); });
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, {
+            command: 'setLimit',
+            container_limit: '4',
+            cpu_r: '1.25',
+            cpu: '2.5',
+            memory_r: '3',
+            memory: '6',
+        });
+
+        expect(adminApi.setContainerLimit).toHaveBeenCalledWith({
+            container_limit: 4,
+            cpu: 2.5,
+            memory: 6,
+            cpu_r: 1.25,
+            memory_r: 3,
+            delete_failed_container: true,
+        });
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('limit save failed', '复制');
+    });
+
+    it('keeps the admin page usable but blocks limit actions when the limit response is invalid', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.getContainerLimit = vi.fn(async () => ({
+            container_limit: 4,
+            cpu: 2,
+            memory: 4,
+            cpu_r: 3,
+            memory_r: 2,
+            delete_failed_container: true,
+        }));
+        const initializationPoller = { initialize: vi.fn(async () => undefined) };
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi, initializationPoller });
+
+        await adminPanel.open();
+
+        expect(panel.webview.html).toContain('全局资源限制缺失或无效，请刷新后重试。');
+        expect(panel.webview.html).toContain('data-action="setLimit" disabled');
+        expect(panel.webview.html).toContain('data-action="toggleFailedContainerDeletion" aria-pressed="false" disabled');
+        await send(panel, { command: 'toggleFailedContainerDeletion' });
+        await send(panel, {
+            command: 'setLimit',
+            container_limit: '4',
+            cpu_r: '1',
+            cpu: '2',
+            memory_r: '2',
+            memory: '4',
+        });
+        await send(panel, {
+            command: 'createContainer',
+            user_id: 'user-5',
+            giteeMode: 'none',
+            cpu_r: '0.5',
+            cpu: '1',
+            memory_r: '1',
+            memory: '2',
+        });
+
+        expect(adminApi.setContainerLimit).not.toHaveBeenCalled();
+        expect(adminApi.createContainer).toHaveBeenCalledWith(expect.objectContaining({
+            cpu_r: 0.5,
+            cpu: 1,
+            memory_r: 1,
+            memory: 2,
+        }));
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('全局资源配置不可用，请刷新后重试');
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledTimes(2);
+        expect(panel.webview.html).not.toContain('管理员页面加载失败');
+    });
+
+    it('keeps the admin page available when the global limit request fails', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.getContainerLimit = vi.fn(async () => { throw new Error('limit unavailable'); });
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+
+        expect(panel.webview.html).toContain('容器管理');
+        expect(panel.webview.html).toContain('全局资源限制缺失或无效，请刷新后重试。');
+        expect(panel.webview.html).not.toContain('管理员页面加载失败');
+    });
+
+    it('treats missing global resource response fields as unavailable', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.getContainerLimit = vi.fn(async () => ({
+            container_limit: 4,
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            delete_failed_container: true,
+        } as never));
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+
+        expect(panel.webview.html).toContain('全局资源限制缺失或无效，请刷新后重试。');
+        expect(panel.webview.html).toContain('data-action="setLimit" disabled');
+        expect(panel.webview.html).toContain('data-action="toggleFailedContainerDeletion" aria-pressed="false" disabled');
+    });
+
+    it.each([
+        ['missing CPU maximum', { cpu: undefined }, 'CPU 最大限制必须是数字'],
+        ['non-finite CPU maximum', { cpu: 'Infinity' }, 'CPU 最大限制必须是数字'],
+        ['non-numeric CPU maximum', { cpu: 'not-a-number' }, 'CPU 最大限制必须是数字'],
+        ['zero CPU maximum', { cpu: '0' }, 'CPU 最大限制必须是大于 0 的数字'],
+        ['negative CPU maximum', { cpu: '-1' }, 'CPU 最大限制必须是大于 0 的数字'],
+        ['non-finite CPU default', { cpu_r: 'NaN' }, 'CPU 默认分配必须是数字'],
+        ['non-numeric CPU default', { cpu_r: 'not-a-number' }, 'CPU 默认分配必须是数字'],
+        ['zero CPU default', { cpu_r: '0' }, 'CPU 默认分配必须是大于 0 的数字'],
+        ['negative CPU default', { cpu_r: '-1' }, 'CPU 默认分配必须是大于 0 的数字'],
+        ['CPU default above maximum', { cpu: '1', cpu_r: '1.1' }, 'CPU 默认分配不得超过 CPU 最大限制'],
+        ['zero memory maximum', { memory: '0' }, '内存最大限制必须是正整数'],
+        ['negative memory maximum', { memory: '-1' }, '内存最大限制必须是正整数'],
+        ['fractional memory maximum', { memory: '2.5' }, '内存最大限制必须是正整数'],
+        ['non-finite memory maximum', { memory: 'Infinity' }, '内存最大限制必须是数字'],
+        ['non-numeric memory maximum', { memory: 'not-a-number' }, '内存最大限制必须是数字'],
+        ['fractional memory default', { memory_r: '1.5' }, '内存默认分配必须是正整数'],
+        ['non-finite memory default', { memory_r: 'Infinity' }, '内存默认分配必须是数字'],
+        ['non-numeric memory default', { memory_r: 'not-a-number' }, '内存默认分配必须是数字'],
+        ['negative memory default', { memory_r: '-1' }, '内存默认分配必须是正整数'],
+        ['memory default above maximum', { memory: '2', memory_r: '3' }, '内存默认分配不得超过内存最大限制'],
+        ['non-positive memory default', { memory_r: '0' }, '内存默认分配必须是正整数'],
+    ] as const)('rejects invalid create resource values: %s', async (_caseName, resourceFields, expectedError) => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, {
+            command: 'createContainer',
+            user_id: 'user-5',
+            giteeMode: 'none',
+            ...resourceFields,
+        });
+
+        expect(adminApi.createContainer).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expectedError);
     });
 
     it('appends renewal counts to admin startup labels without changing timestamps or other card fields', () => {
@@ -2005,6 +2311,10 @@ describe('AdminPanel', () => {
             type: 'testagent_cloud',
             skip_git: false,
             enable_testagent_auto_start: false,
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
         });
         expect(initializationPoller.initialize).toHaveBeenCalledOnce();
     });
@@ -2038,6 +2348,10 @@ describe('AdminPanel', () => {
             from: 'source-service-1',
             auto_test_id: 'auto-17',
             task_type: 0,
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
         });
         expect(initializationPoller.initialize).not.toHaveBeenCalled();
 
@@ -2120,6 +2434,10 @@ describe('AdminPanel', () => {
             from: 'source-service-1',
             auto_test_id: 'conflicting-value',
             task_type: 2,
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
         });
         expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
             expect.stringContaining('后端拒绝了源服务的创建请求。'),
@@ -2143,6 +2461,10 @@ describe('AdminPanel', () => {
             skip_git: false,
             replace: 'target-service-1',
             source_business_id: 'conflicting-business',
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
         });
         expect(vscode.window.showErrorMessage).toHaveBeenNthCalledWith(
             2,
@@ -2188,6 +2510,10 @@ describe('AdminPanel', () => {
             skip_git: false,
             from: 'not-a-valid-service-id',
             image: 'registry.test:5000/testagent/unverified:v1',
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
         });
         expect(initializationPoller.initialize).not.toHaveBeenCalled();
         expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('来源服务不存在'), '复制');
@@ -2222,6 +2548,10 @@ describe('AdminPanel', () => {
             type: 'testagent_cloud',
             skip_git: false,
             replace: 'service-1',
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
         });
         expect(initializationPoller.initialize).not.toHaveBeenCalled();
     });
@@ -2638,7 +2968,7 @@ describe('AdminPanel', () => {
             giteeMode: 'full',
             gitee_full_url: 'https://gitee.com/alice/repo/tree/main?tab=readme',
         });
-        await send(panel, { command: 'setLimit', container_limit: '4', cpu: '2', memory: '4' });
+        await send(panel, { command: 'setLimit', container_limit: '4', cpu_r: '2', cpu: '2', memory_r: '4', memory: '4' });
         await send(panel, { command: 'containerAction', serviceId: 'service-1', action: 'start' });
         await send(panel, { command: 'containerAction', serviceId: 'service-1', action: 'expiration', expirationHours: '3' });
         await send(panel, { command: 'containerAction', serviceId: 'service-1', action: 'restore', expirationHours: '5' });
@@ -2688,6 +3018,8 @@ describe('AdminPanel', () => {
             expiration_hours: 2,
             cpu: 1.5,
             memory: 2,
+            cpu_r: 1,
+            memory_r: 2,
         });
         expect(adminApi.createContainer).toHaveBeenLastCalledWith({
             user_id: 'user-4',
@@ -2697,8 +3029,19 @@ describe('AdminPanel', () => {
             gitee_repository: 'repo',
             gitee_url: 'https://gitee.com',
             authorize_general_account: false,
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
         });
-        expect(adminApi.setContainerLimit).toHaveBeenCalledWith({ container_limit: 4, cpu: 2, memory: 4 });
+        expect(adminApi.setContainerLimit).toHaveBeenCalledWith({
+            container_limit: 4,
+            cpu: 2,
+            memory: 4,
+            cpu_r: 2,
+            memory_r: 4,
+            delete_failed_container: true,
+        });
         expect(adminApi.startContainer).toHaveBeenCalledWith('service-1');
         expect(adminApi.setExpiration).toHaveBeenCalledWith('service-1', { expiration_hours: 27 });
         expect(adminApi.restoreContainer).toHaveBeenCalledWith('service-1', { expiration_hours: 5 });
@@ -2971,6 +3314,10 @@ describe('AdminPanel', () => {
             user_id: 'user-5',
             type: 'testagent_cloud',
             skip_git: true,
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
         });
         expect(initializationPoller.initialize).not.toHaveBeenCalled();
         expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
@@ -3190,6 +3537,10 @@ describe('AdminPanel', () => {
             user_id: 'user-9',
             type: 'autotest_cloud',
             skip_git: false,
+            cpu: 2,
+            memory: 4,
+            cpu_r: 1,
+            memory_r: 2,
         });
     });
 
@@ -3419,8 +3770,8 @@ function createAdminApi(): AdminRestApi {
             whitelist_count: 1,
             admin_count: 1,
         })),
-        getContainerLimit: vi.fn(async () => ({ container_limit: 4, cpu: 2, memory: 4, delete_failed_container: true })),
-        setContainerLimit: vi.fn(async () => ({ container_limit: 4, cpu: 2, memory: 4, delete_failed_container: true })),
+        getContainerLimit: vi.fn(async () => ({ container_limit: 4, cpu: 2, memory: 4, cpu_r: 1, memory_r: 2, delete_failed_container: true })),
+        setContainerLimit: vi.fn(async () => ({ container_limit: 4, cpu: 2, memory: 4, cpu_r: 1, memory_r: 2, delete_failed_container: true })),
         addWhitelistUser: vi.fn(async () => ({ user_id: 'user-3' })),
         listWhitelistUsers: vi.fn(async () => ({ user_ids: ['user-3'] })),
         deleteWhitelistUser: vi.fn(async () => undefined),
@@ -3534,7 +3885,13 @@ function createEvent<T>() {
 }
 
 async function send(panel: ReturnType<typeof createWebviewPanel>, message: unknown): Promise<void> {
-    panel.fireMessage(message);
+    const payload = message && typeof message === 'object' && !Array.isArray(message)
+        ? message as Record<string, unknown>
+        : undefined;
+    // Create submissions include every resource field from the form snapshot.
+    panel.fireMessage(payload?.command === 'createContainer'
+        ? { cpu_r: '1', cpu: '2', memory_r: '2', memory: '4', ...payload }
+        : message);
     await flushMessages();
 }
 

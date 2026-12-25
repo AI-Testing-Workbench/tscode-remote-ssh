@@ -85,7 +85,7 @@ describe('RestClient', () => {
         await client.admin.restoreContainer('service/1', { expiration_hours: 1 });
         await client.admin.getState();
         await client.admin.getContainerLimit();
-        await client.admin.setContainerLimit({ container_limit: 3, cpu: 1, memory: 1, delete_failed_container: false });
+        await client.admin.setContainerLimit({ container_limit: 3, cpu: 1, memory: 1, cpu_r: 0.5, memory_r: 1, delete_failed_container: false });
         await client.admin.addWhitelistUser({ user_id: 'user-1' });
         await client.admin.listWhitelistUsers();
         await client.admin.deleteWhitelistUser({ user_id: 'user-1' });
@@ -591,13 +591,15 @@ describe('RestClient', () => {
             expiration_hours: 0,
             cpu: 0.5,
             memory: 1,
+            cpu_r: 0.25,
+            memory_r: 1,
             auto_test_id: 'auto-17',
             source_business_id: 'business-9',
             task_type: 6,
         });
         await client.admin.deleteOrphanContainers({ container_ids: ['orphan-1', 'orphan-2'] });
         await client.admin.setExpiration('container-1', { expiration_hours: 0 });
-        await client.admin.setContainerLimit({ container_limit: 0, cpu: 0.5, memory: 1, delete_failed_container: true });
+        await client.admin.setContainerLimit({ container_limit: 0, cpu: 0.5, memory: 1, cpu_r: 0.25, memory_r: 1, delete_failed_container: true });
         await client.admin.deleteImage({ full_name: 'registry.test:5000/testagent/app:v1', also_registry: false });
         await client.admin.addWhitelistUser({ user_id: 'user-2' });
         await client.admin.addAdminUser({ user_id: 'admin-2' });
@@ -632,6 +634,8 @@ describe('RestClient', () => {
             expiration_hours: 0,
             cpu: 0.5,
             memory: 1,
+            cpu_r: 0.25,
+            memory_r: 1,
             auto_test_id: 'auto-17',
             source_business_id: 'business-9',
             task_type: 6,
@@ -641,7 +645,7 @@ describe('RestClient', () => {
         expect(readJsonBody(requests.find(request => request.url.pathname.endsWith('/expiration'))!))
             .toEqual({ expiration_hours: 0 });
         expect(readJsonBody(requests.find(request => request.url.pathname === '/admin/containers/limit')!))
-            .toEqual({ container_limit: 0, cpu: 0.5, memory: 1, delete_failed_container: true });
+            .toEqual({ container_limit: 0, cpu: 0.5, memory: 1, cpu_r: 0.25, memory_r: 1, delete_failed_container: true });
         expect(readJsonBody(requests.find(request => request.url.pathname === '/admin/images/delete')!))
             .toEqual({ full_name: 'registry.test:5000/testagent/app:v1', also_registry: false });
         expect(readJsonBody(requests.find(request => request.url.pathname === '/admin/whitelist-users')!))

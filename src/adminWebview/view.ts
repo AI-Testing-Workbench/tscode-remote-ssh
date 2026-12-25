@@ -6,6 +6,7 @@ import type {
     ImageListItem,
 } from '../api/models';
 import { getFileBrowserFrameSource } from '../filebrowserBridge';
+import { isValidContainerLimitResponse } from './resourceLimits';
 import { ADMIN_WEBVIEW_SCRIPT } from './script';
 import {
     ADMIN_CONTAINER_TYPES,
@@ -72,7 +73,9 @@ function renderStatusPage(state: AdminPanelState): string {
 }
 
 function renderReadyPage(state: AdminPanelState): string {
-    const autoDeleteFailedContainers = state.limit?.delete_failed_container;
+    const autoDeleteFailedContainers = isValidContainerLimitResponse(state.limit)
+        ? state.limit.delete_failed_container
+        : undefined;
     const autoDeleteFailedContainersLabel = typeof autoDeleteFailedContainers === 'boolean'
         ? autoDeleteFailedContainers ? '已开启' : '已关闭'
         : '状态未知';
@@ -450,6 +453,7 @@ function renderContainersTab(
     processingServiceIds: string[] = [],
     limit?: ContainerLimitResponse,
 ): string {
+    const resourceDefaults = isValidContainerLimitResponse(limit) ? limit : undefined;
     const processing = new Set(processingServiceIds);
     const records = containers.map(container => renderContainerMetadata(container));
     const initialRows = [...containers]
@@ -507,8 +511,12 @@ function renderContainersTab(
                     <label>有效期 (小时)<input data-field="expiration_hours" data-persist-key="create.expiration_hours" type="number" min="0" step="1" placeholder="0 表示该容器永不过期"></label>
                 </div>
                 <div class="form-row two-fields">
-                    <label>CPU (核)<input data-field="cpu" data-persist-key="create.cpu" data-default-value="${escapeAttribute(limit?.cpu ?? '')}" type="number" step="1" value="${escapeAttribute(limit?.cpu ?? '')}"></label>
-                    <label>内存 (Gi)<input data-field="memory" data-persist-key="create.memory" data-default-value="${escapeAttribute(limit?.memory ?? '')}" type="number" min="1" step="1" value="${escapeAttribute(limit?.memory ?? '')}"></label>
+                    <label>CPU 默认分配 (核)<input data-field="cpu_r" data-persist-key="create.cpu_r" data-default-value="${escapeAttribute(resourceDefaults?.cpu_r ?? '')}" type="number" min="0" step="any" placeholder="留空时使用 CPU 最大限制" value="${escapeAttribute(resourceDefaults?.cpu_r ?? '')}"></label>
+                    <label>内存默认分配 (Gi)<input data-field="memory_r" data-persist-key="create.memory_r" data-default-value="${escapeAttribute(resourceDefaults?.memory_r ?? '')}" type="number" min="1" step="1" placeholder="留空时使用内存最大限制" value="${escapeAttribute(resourceDefaults?.memory_r ?? '')}"></label>
+                </div>
+                <div class="form-row two-fields">
+                    <label>CPU 最大限制 (核)<input data-field="cpu" data-persist-key="create.cpu" data-default-value="${escapeAttribute(resourceDefaults?.cpu ?? '')}" type="number" min="0" step="any" required value="${escapeAttribute(resourceDefaults?.cpu ?? '')}"></label>
+                    <label>内存最大限制 (Gi)<input data-field="memory" data-persist-key="create.memory" data-default-value="${escapeAttribute(resourceDefaults?.memory ?? '')}" type="number" min="1" step="1" required value="${escapeAttribute(resourceDefaults?.memory ?? '')}"></label>
                 </div>
                 <div class="form-actions"><label class="check-button form-check skip-git-check" title="跳过容器侧 Git 拉取和验证"><input data-field="skip_git" data-persist-key="create.skip_git" type="checkbox">强制禁用码云拉取功能</label><label class="check-button form-check" title="禁止容器自动启动 TestAgent 进程"><input data-field="disable_testagent_auto_start" data-persist-key="create.disable_testagent_auto_start" type="checkbox">强制禁用自动启动 TestAgent</label><button class="primary-button" type="button" data-action="createContainer"><span data-create-submit-label>创建容器</span></button></div>
             </div>
@@ -690,11 +698,19 @@ function formatContainerLimit(limit: ContainerLimitResponse | undefined): string
 }
 
 function renderLimitForm(limit: ContainerLimitResponse | undefined): string {
+    const available = isValidContainerLimitResponse(limit);
+    const values = available ? limit : undefined;
+    const warning = available
+        ? ''
+        : '<p class="limit-validation-error" role="alert">全局资源限制缺失或无效，请刷新后重试。</p>';
     return `<div class="limit-card overview-card" data-patch-key="limit-card" data-form="setLimit"><div><h3>全局资源限制</h3><p>数量为 0 表示无限制</p></div>
-        <label>可用容器数量限制<input data-field="container_limit" data-persist-key="limit.container_limit" type="number" min="0" step="1" value="${limit?.container_limit ?? ''}"></label>
-        <label>CPU (当前值: ${formatResourceLimit(limit?.cpu, '核')})<input data-field="cpu" data-persist-key="limit.cpu" type="number" step="1" value="${limit?.cpu ?? ''}"></label>
-        <label>内存 (当前值: ${formatResourceLimit(limit?.memory, 'Gi')})<input data-field="memory" data-persist-key="limit.memory" type="number" min="1" step="1" value="${limit?.memory ?? ''}"></label>
-        <button class="tonal-button" type="button" data-action="setLimit">保存</button>
+        <label>CPU 默认分配 (当前值: ${formatResourceLimit(values?.cpu_r, '核')})<input data-field="cpu_r" data-persist-key="limit.cpu_r" type="number" min="0" step="any" required value="${values?.cpu_r ?? ''}"></label>
+        <label>内存默认分配 (当前值: ${formatResourceLimit(values?.memory_r, 'Gi')})<input data-field="memory_r" data-persist-key="limit.memory_r" type="number" min="1" step="1" required value="${values?.memory_r ?? ''}"></label>
+        <label>CPU 最大限制 (当前值: ${formatResourceLimit(values?.cpu, '核')})<input data-field="cpu" data-persist-key="limit.cpu" type="number" min="0" step="any" required value="${values?.cpu ?? ''}"></label>
+        <label>内存最大限制 (当前值: ${formatResourceLimit(values?.memory, 'Gi')})<input data-field="memory" data-persist-key="limit.memory" type="number" min="1" step="1" required value="${values?.memory ?? ''}"></label>
+        <label>可用容器数量限制<input data-field="container_limit" data-persist-key="limit.container_limit" type="number" min="0" step="1" required value="${values?.container_limit ?? ''}"></label>
+        <button class="tonal-button" type="button" data-action="setLimit"${available ? '' : ' disabled'}>保存</button>
+        ${warning}
     </div>`;
 }
 
@@ -1115,9 +1131,10 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 .tonal-button:hover, .small-button:hover { border-color: var(--primary); }
 .primary-button:not(:disabled):hover, .tonal-button:not(:disabled):hover, .small-button:not(:disabled):hover { transform: translateY(-1px); }
 .danger-button { color: var(--danger); }
-.limit-card { display: grid; grid-template-columns: minmax(220px, 1.4fr) repeat(3, minmax(100px, 1fr)) auto; align-items: center; gap: 12px; margin-bottom: 20px; padding: 14px; }
+.limit-card { display: grid; grid-template-columns: minmax(180px, 1.1fr) repeat(5, minmax(100px, 1fr)) auto; align-items: center; gap: 12px; margin-bottom: 20px; padding: 14px; }
 .limit-card > div { display: flex; flex-direction: column; justify-content: center; align-self: stretch; }
 .limit-card p { margin-bottom: 0; color: var(--muted); font-size: 11px; }
+.limit-card .limit-validation-error { grid-column: 1 / -1; color: var(--danger); font-size: 12px; }
 .limit-card .tonal-button { min-width: 112px; min-height: 40px; padding: 0 18px; }
 .renew-settings-card { display: grid; grid-template-columns: minmax(230px, 1.4fr) repeat(2, minmax(120px, 1fr)) auto; align-items: center; gap: 12px; margin-bottom: 20px; padding: 14px; }
 .renew-settings-card > div { display: flex; flex-direction: column; justify-content: center; align-self: stretch; }
@@ -1304,10 +1321,13 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
-@media (max-width: 980px) {
-    .limit-card, .renew-settings-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1120px) {
+    .limit-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .limit-card > div { grid-column: 1 / -1; }
     .limit-card .tonal-button { justify-self: end; }
+}
+@media (max-width: 980px) {
+    .renew-settings-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .renew-settings-card > div { grid-column: 1 / -1; }
     .renew-settings-card .tonal-button { justify-self: end; }
     .image-row { align-items: flex-start; flex-wrap: wrap; }

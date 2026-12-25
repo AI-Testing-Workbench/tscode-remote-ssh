@@ -318,7 +318,13 @@ function runScript(document: FakeDocument, initialState: Record<string, unknown>
     };
 }
 
-function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'image-3'], cpuDefault = '2', memoryDefault = '4'): {
+function createFormDocument(
+    imageValues: string[] = ['image-1', 'image-2', 'image-3'],
+    cpuDefault = '2',
+    memoryDefault = '4',
+    cpuRequestDefault = '1',
+    memoryRequestDefault = '2',
+): {
     document: FakeDocument;
     userId: FakeElement;
     giteeModeFrom: FakeElement;
@@ -336,6 +342,8 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     skipGit: FakeElement;
     skipGitLabel: FakeElement;
     disableTestagentAutoStart: FakeElement;
+    cpuRequest: FakeElement;
+    memoryRequest: FakeElement;
     cpu: FakeElement;
     memory: FakeElement;
     autoPush: FakeElement;
@@ -383,6 +391,8 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     const skipGit = new FakeElement('input', { 'data-field': 'skip_git', 'data-persist-key': 'create.skip_git', type: 'checkbox' });
     skipGitLabel.appendChild(skipGit);
     const disableTestagentAutoStart = new FakeElement('input', { 'data-field': 'disable_testagent_auto_start', 'data-persist-key': 'create.disable_testagent_auto_start', type: 'checkbox' });
+    const cpuRequest = new FakeElement('input', { 'data-field': 'cpu_r', 'data-persist-key': 'create.cpu_r', 'data-default-value': cpuRequestDefault, type: 'number', value: cpuRequestDefault });
+    const memoryRequest = new FakeElement('input', { 'data-field': 'memory_r', 'data-persist-key': 'create.memory_r', 'data-default-value': memoryRequestDefault, type: 'number', value: memoryRequestDefault });
     const cpu = new FakeElement('input', { 'data-field': 'cpu', 'data-persist-key': 'create.cpu', 'data-default-value': cpuDefault, type: 'number', value: cpuDefault });
     const memory = new FakeElement('input', { 'data-field': 'memory', 'data-persist-key': 'create.memory', 'data-default-value': memoryDefault, type: 'number', value: memoryDefault });
     const autoPush = new FakeElement('input', { 'data-field': 'autoPush', 'data-persist-key': 'upload.autoPush', type: 'checkbox', checked: '' });
@@ -481,6 +491,8 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
     form.appendChild(taskFieldsRow);
     form.appendChild(skipGitLabel);
     form.appendChild(disableTestagentAutoStart);
+    form.appendChild(cpuRequest);
+    form.appendChild(memoryRequest);
     form.appendChild(cpu);
     form.appendChild(memory);
     form.appendChild(autoPush);
@@ -520,6 +532,8 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
         skipGit,
         skipGitLabel,
         disableTestagentAutoStart,
+        cpuRequest,
+        memoryRequest,
         cpu,
         memory,
         autoPush,
@@ -544,6 +558,44 @@ function createFormDocument(imageValues: string[] = ['image-1', 'image-2', 'imag
         renewalTime,
         renewalMax,
     };
+}
+
+function createLimitFormDocument(limit: {
+    container_limit: number;
+    cpu_r: number;
+    cpu: number;
+    memory_r: number;
+    memory: number;
+}): {
+    document: FakeDocument;
+    containerLimit: FakeElement;
+    cpuRequest: FakeElement;
+    cpu: FakeElement;
+    memoryRequest: FakeElement;
+    memory: FakeElement;
+} {
+    const document = new FakeDocument();
+    const form = new FakeElement('div', { 'data-form': 'setLimit' });
+    const containerLimit = new FakeElement('input', {
+        'data-field': 'container_limit', 'data-persist-key': 'limit.container_limit', type: 'number', value: String(limit.container_limit),
+    });
+    const cpuRequest = new FakeElement('input', {
+        'data-field': 'cpu_r', 'data-persist-key': 'limit.cpu_r', type: 'number', value: String(limit.cpu_r),
+    });
+    const cpu = new FakeElement('input', {
+        'data-field': 'cpu', 'data-persist-key': 'limit.cpu', type: 'number', value: String(limit.cpu),
+    });
+    const memoryRequest = new FakeElement('input', {
+        'data-field': 'memory_r', 'data-persist-key': 'limit.memory_r', type: 'number', value: String(limit.memory_r),
+    });
+    const memory = new FakeElement('input', {
+        'data-field': 'memory', 'data-persist-key': 'limit.memory', type: 'number', value: String(limit.memory),
+    });
+    for (const field of [containerLimit, cpuRequest, cpu, memoryRequest, memory]) {
+        form.appendChild(field);
+    }
+    document.appendChild(form);
+    return { document, containerLimit, cpuRequest, cpu, memoryRequest, memory };
 }
 
 function createLogDocument(): {
@@ -1018,28 +1070,56 @@ describe('Admin Webview state', () => {
         expect(staleRuntime.getState()).toMatchObject({ fields: { 'create.skip_git': false } });
     });
 
-    it('uses updated global limits for untouched defaults and preserves edited values', () => {
-        const initial = createFormDocument(undefined, '2', '4');
+    it('uses updated global resource defaults for untouched fields and preserves edited values', () => {
+        const initial = createFormDocument(undefined, '2', '4', '1', '2');
         const initialRuntime = runScript(initial.document, {
-            fields: { 'create.cpu': '', 'create.memory': '' },
+            fields: { 'create.cpu_r': '', 'create.memory_r': '', 'create.cpu': '', 'create.memory': '' },
         });
+        expect(initial.cpuRequest.value).toBe('1');
+        expect(initial.memoryRequest.value).toBe('2');
         expect(initial.cpu.value).toBe('2');
         expect(initial.memory.value).toBe('4');
 
-        const updatedDefaults = createFormDocument(undefined, '3', '8');
+        const updatedDefaults = createFormDocument(undefined, '3', '8', '1.5', '3');
         const updatedRuntime = runScript(updatedDefaults.document, initialRuntime.getState());
+        expect(updatedDefaults.cpuRequest.value).toBe('1.5');
+        expect(updatedDefaults.memoryRequest.value).toBe('3');
         expect(updatedDefaults.cpu.value).toBe('3');
         expect(updatedDefaults.memory.value).toBe('8');
 
+        updatedDefaults.cpuRequest.value = '0.5';
+        updatedDefaults.document.dispatch('input', updatedDefaults.cpuRequest);
+        updatedDefaults.memoryRequest.value = '';
+        updatedDefaults.document.dispatch('input', updatedDefaults.memoryRequest);
         updatedDefaults.cpu.value = '1.5';
         updatedDefaults.document.dispatch('input', updatedDefaults.cpu);
         updatedDefaults.memory.value = '';
         updatedDefaults.document.dispatch('input', updatedDefaults.memory);
 
-        const latestDefaults = createFormDocument(undefined, '5', '16');
+        const latestDefaults = createFormDocument(undefined, '5', '16', '2', '6');
         runScript(latestDefaults.document, updatedRuntime.getState());
+        expect(latestDefaults.cpuRequest.value).toBe('0.5');
+        expect(latestDefaults.memoryRequest.value).toBe('');
         expect(latestDefaults.cpu.value).toBe('1.5');
         expect(latestDefaults.memory.value).toBe('');
+    });
+
+    it('preserves the global limit form draft across background refreshes', () => {
+        const initial = createLimitFormDocument({ container_limit: 4, cpu_r: 1, cpu: 2, memory_r: 2, memory: 4 });
+        const initialRuntime = runScript(initial.document, {});
+        initial.cpuRequest.value = '1.5';
+        initial.document.dispatch('input', initial.cpuRequest);
+        initial.memory.value = '8';
+        initial.document.dispatch('input', initial.memory);
+
+        const refreshed = createLimitFormDocument({ container_limit: 5, cpu_r: 1, cpu: 3, memory_r: 3, memory: 6 });
+        runScript(refreshed.document, initialRuntime.getState());
+
+        expect(refreshed.containerLimit.value).toBe('4');
+        expect(refreshed.cpuRequest.value).toBe('1.5');
+        expect(refreshed.cpu.value).toBe('2');
+        expect(refreshed.memoryRequest.value).toBe('2');
+        expect(refreshed.memory.value).toBe('8');
     });
 
     it('previews the selected type default and retains only deliberate image overrides', () => {

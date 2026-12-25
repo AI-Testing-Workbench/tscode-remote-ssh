@@ -158,6 +158,8 @@ export interface AdminCreateContainerRequest {
     expiration_hours?: number | null;
     cpu?: number | null;
     memory?: number | null;
+    cpu_r?: number | null;
+    memory_r?: number | null;
     auto_test_id?: string | null;
     source_business_id?: string | null;
     task_type?: number | null;
@@ -268,6 +270,8 @@ export interface ContainerLimitRequest {
     container_limit: number;
     cpu: number;
     memory: number;
+    cpu_r: number;
+    memory_r: number;
     delete_failed_container?: boolean;
 }
 
@@ -275,6 +279,8 @@ export interface ContainerLimitResponse {
     container_limit: number;
     cpu: number;
     memory: number;
+    cpu_r: number;
+    memory_r: number;
     delete_failed_container: boolean;
 }
 
