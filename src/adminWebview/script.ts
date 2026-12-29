@@ -448,6 +448,7 @@ const saveListState = () => {
     const sortSelect = controls.querySelector('[data-sort-select]');
     const statusSelect = controls.querySelector('[data-status-filter]');
     const typeFilterSelect = controls.querySelector('[data-type-filter]');
+    const giteeFilterSelect = controls.querySelector('[data-gitee-filter]');
     const pageSizeSelect = controls.querySelector('[data-page-size]');
     const saved = getSavedState();
     const lists = { ...(saved.lists || {}) };
@@ -457,6 +458,7 @@ const saveListState = () => {
         sortDirection: controls.getAttribute('data-sort-direction') || 'asc',
         statusFilter: statusSelect ? statusSelect.value : 'all',
         typeFilter: typeFilterSelect ? typeFilterSelect.value : 'all',
+        giteeFilter: giteeFilterSelect ? giteeFilterSelect.value : 'all',
         pageSize: pageSizeSelect ? pageSizeSelect.value : '20',
         page: controls.getAttribute('data-page') || '1',
     };
@@ -475,6 +477,7 @@ const restoreListState = () => {
     const sortSelect = controls.querySelector('[data-sort-select]');
     const statusSelect = controls.querySelector('[data-status-filter]');
     const typeFilterSelect = controls.querySelector('[data-type-filter]');
+    const giteeFilterSelect = controls.querySelector('[data-gitee-filter]');
     const pageSizeSelect = controls.querySelector('[data-page-size]');
     if (searchInput && typeof saved.search === 'string') searchInput.value = saved.search;
     if (sortSelect && typeof saved.sortKey === 'string' && Array.from(sortSelect.options).some(option => option.value === saved.sortKey)) sortSelect.value = saved.sortKey;
@@ -486,6 +489,7 @@ const restoreListState = () => {
         if (options.some(option => option.value === storedType)) typeFilterSelect.value = storedType;
         else if (options.some(option => option.value === migratedType)) typeFilterSelect.value = migratedType;
     }
+    if (giteeFilterSelect && typeof saved.giteeFilter === 'string' && Array.from(giteeFilterSelect.options).some(option => option.value === saved.giteeFilter)) giteeFilterSelect.value = saved.giteeFilter;
     if (pageSizeSelect && typeof saved.pageSize === 'string' && Array.from(pageSizeSelect.options).some(option => option.value === saved.pageSize)) pageSizeSelect.value = saved.pageSize;
     const defaultDirection = controls.getAttribute('data-default-sort-direction') === 'desc' ? 'desc' : 'asc';
     const sortDirection = saved.sortDirection === 'asc' || saved.sortDirection === 'desc'
@@ -1105,11 +1109,12 @@ const applyListView = () => {
         const direction = controls.getAttribute('data-sort-direction') || controls.getAttribute('data-default-sort-direction') || 'asc';
         const statusFilter = controls.querySelector('[data-status-filter]')?.value || 'all';
         const typeFilter = controls.querySelector('[data-type-filter]')?.value || 'all';
+        const giteeFilter = controls.querySelector('[data-gitee-filter]')?.value || 'all';
         const pageSizeSelect = controls.querySelector('[data-page-size]');
         const pageSize = Math.max(1, Number(pageSizeSelect?.value) || 20);
         const matching = getSortedContainerRecords(sortKey, direction).filter(row => {
             const text = normalizeSearch(row.searchText);
-            return searchTokens.every(token => text.includes(token)) && (statusFilter === 'all' || row.status === statusFilter) && (typeFilter === 'all' || row.type === typeFilter);
+            return searchTokens.every(token => text.includes(token)) && (statusFilter === 'all' || row.status === statusFilter) && (typeFilter === 'all' || row.type === typeFilter) && (giteeFilter === 'all' || row.giteeUsed === (giteeFilter === 'used'));
         });
         const pageCount = Math.max(1, Math.ceil(matching.length / pageSize));
         if (volumeReturnIntent?.entered === true && volumeReturnIntent.returned === true) {
@@ -1123,7 +1128,7 @@ const applyListView = () => {
         const page = Math.min(Math.max(1, Number(controls.getAttribute('data-page') || '1')), pageCount);
         controls.setAttribute('data-page', String(page));
         const visible = matching.slice((page - 1) * pageSize, page * pageSize);
-        const viewKey = JSON.stringify({ ids: visible.map(record => record.id), page, pageSize, searchTokens, statusFilter, typeFilter, sortKey, direction });
+        const viewKey = JSON.stringify({ ids: visible.map(record => record.id), page, pageSize, searchTokens, statusFilter, typeFilter, giteeFilter, sortKey, direction });
         const missing = visible.filter(record => typeof record.html !== 'string').map(record => record.id);
         if (volumeReturnIntent?.returned === true) {
             const targetIndex = missing.indexOf(volumeReturnIntent.serviceId);
@@ -1632,7 +1637,7 @@ document.addEventListener('change', event => {
         updateDefaultImageSelection();
     }
     if (select && select.matches && select.matches('[data-field="image"]')) updateImageOverrideFromSelection();
-    if (select && select.matches && select.matches('[data-sort-select], [data-status-filter], [data-type-filter], [data-page-size]')) {
+    if (select && select.matches && select.matches('[data-sort-select], [data-status-filter], [data-type-filter], [data-gitee-filter], [data-page-size]')) {
         if (select.closest('[data-list-controls]')?.getAttribute('data-list-kind') === 'containers') {
         }
         setVolumeReturnIntent(undefined);
@@ -1702,13 +1707,15 @@ window.addEventListener('message', event => {
             const direction = current.controls.getAttribute('data-sort-direction') || current.controls.getAttribute('data-default-sort-direction') || 'asc';
             const statusFilter = current.controls.querySelector('[data-status-filter]')?.value || 'all';
             const typeFilter = current.controls.querySelector('[data-type-filter]')?.value || 'all';
+            const giteeFilter = current.controls.querySelector('[data-gitee-filter]')?.value || 'all';
             const searchTokens = getSearchTokens(current.searchInput?.value || '');
             const matching = getSortedContainerRecords(sortKey, direction).filter(record => searchTokens.every(token => normalizeSearch(record.searchText).includes(token))
-                && (statusFilter === 'all' || record.status === statusFilter) && (typeFilter === 'all' || record.type === typeFilter));
+                && (statusFilter === 'all' || record.status === statusFilter) && (typeFilter === 'all' || record.type === typeFilter)
+                && (giteeFilter === 'all' || record.giteeUsed === (giteeFilter === 'used')));
             const count = Math.max(1, Math.ceil(matching.length / pageSize));
             const safePage = Math.min(Math.max(1, page), count);
             const ids = matching.slice((safePage - 1) * pageSize, safePage * pageSize).map(record => record.id);
-            return JSON.stringify({ ids, page: safePage, pageSize, searchTokens, statusFilter, typeFilter, sortKey, direction });
+            return JSON.stringify({ ids, page: safePage, pageSize, searchTokens, statusFilter, typeFilter, giteeFilter, sortKey, direction });
         })();
         if (pending.revision !== containerDataRevision || pending.viewKey !== keyParts) {
             applyListView();

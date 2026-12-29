@@ -106,8 +106,8 @@ describe('data pivot aggregation', () => {
         expect(result.includedRecordCount).toBe(4);
         expect(result.typeSlices.reduce((total, slice) => total + slice.count, 0)).toBe(4);
         expect(result.giteeSlices).toEqual([
-            { key: 'non-gitee', label: '未使用码云', count: 2 },
-            { key: 'gitee', label: '使用码云', count: 2 },
+            { key: 'non-gitee', label: '未使用码云', count: 3 },
+            { key: 'gitee', label: '使用码云', count: 1 },
         ]);
         expect(result.buckets).toHaveLength(2);
         expect(result.buckets.map(bucket => bucket.label)).toEqual(['12-11 09:00', '12-11 10:00']);
@@ -130,8 +130,8 @@ describe('data pivot aggregation', () => {
         expect(new Date(result.buckets[0].timestamp + 8 * 60 * 60 * 1000).toISOString()).toBe('2026-12-11T09:45:00.000Z');
         expect(new Date(result.buckets[1].timestamp + 8 * 60 * 60 * 1000).toISOString()).toBe('2026-12-11T10:15:00.000Z');
         expect(seriesValues(result, 'total')).toEqual([2, 2]);
-        expect(seriesValues(result, 'non-gitee')).toEqual([1, 1]);
-        expect(seriesValues(result, 'gitee')).toEqual([1, 1]);
+        expect(seriesValues(result, 'non-gitee')).toEqual([2, 1]);
+        expect(seriesValues(result, 'gitee')).toEqual([0, 1]);
         expect(seriesValues(result, 'users')).toEqual([2, 1]);
         expect(seriesValues(result, 'type:"future_type"')).toEqual([1, 0]);
         expect(seriesValues(result, 'type:"future_type_b"')).toEqual([0, 1]);
@@ -207,23 +207,23 @@ describe('data pivot aggregation', () => {
         expect(seriesValues(empty, 'users')).toEqual([1, 0]);
     });
 
-    it('recognizes each Gitee field and ignores whitespace, authorization, and deletion', () => {
+    it('recognizes Gitee URL, user, and repository but ignores branch, whitespace, authorization, and deletion', () => {
         const records = [
             historyRecord({ gitee_url: 'https://gitee.test' }),
             historyRecord({ gitee_user: 'alice' }),
             historyRecord({ gitee_repository: 'repo' }),
             historyRecord({ gitee_branch: 'main' }),
-            historyRecord({ gitee_url: '  ', gitee_user: '\t', gitee_repository: '', gitee_branch: null }),
+            historyRecord({ gitee_url: '  ', gitee_user: '\t', gitee_repository: '', gitee_branch: 'main' }),
             historyRecord({ authorize_general_account: true, deleted_time: '2026-12-11T01:40:00Z' }),
         ];
         const result = aggregateHistory(records, selection({ interval: 'day' }));
         expect(result.giteeSlices).toEqual([
-            { key: 'non-gitee', label: '未使用码云', count: 2 },
-            { key: 'gitee', label: '使用码云', count: 4 },
+            { key: 'non-gitee', label: '未使用码云', count: 3 },
+            { key: 'gitee', label: '使用码云', count: 3 },
         ]);
         expect(seriesValues(result, 'total')).toEqual([6]);
-        expect(seriesValues(result, 'gitee')).toEqual([4]);
-        expect(seriesValues(result, 'non-gitee')).toEqual([2]);
+        expect(seriesValues(result, 'gitee')).toEqual([3]);
+        expect(seriesValues(result, 'non-gitee')).toEqual([3]);
     });
 
     it('uses half-open ranges, exact clipped midpoints, minute boundaries, and preserves nonblank user IDs', () => {

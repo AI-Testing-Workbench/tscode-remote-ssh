@@ -173,7 +173,7 @@ export function aggregateHistory(
             typeCounts.set(type.key, { ...type, count: 1 });
         }
 
-        const usesGitee = [record.gitee_url, record.gitee_user, record.gitee_repository, record.gitee_branch]
+        const usesGitee = [record.gitee_url, record.gitee_user, record.gitee_repository]
             .some(value => typeof value === 'string' && Boolean(value.trim()));
         const giteeKey = usesGitee ? 'gitee' : 'non-gitee';
         if (usesGitee) {

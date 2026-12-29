@@ -587,7 +587,8 @@ export function renderContainerRecord(container: AdminContainerResponse, process
 export function renderContainerMetadata(container: AdminContainerResponse): ContainerMetadataRecord {
     const status = container.business_deleted ? 'business_deleted' : container.status.toLowerCase();
     const searchText = [container.service_id, container.user_id, container.image, status, containerStatusLabel(container.status, container.business_deleted, container.git_fin_status), container.type ?? '', containerTypeLabel(container.type), container.gitee_user, container.gitee_repository, container.gitee_branch ?? '', container.gitee_url].join(' ');
-    return { id: container.service_id, searchText, status, type: container.type ?? '', service_id: container.service_id, user_id: container.user_id, created_at: container.created_at };
+    const giteeUsed = [container.gitee_url, container.gitee_user, container.gitee_repository].some(value => typeof value === 'string' && value.trim().length > 0);
+    return { id: container.service_id, searchText, status, type: container.type ?? '', giteeUsed, service_id: container.service_id, user_id: container.user_id, created_at: container.created_at };
 }
 
 interface ContainerMetadataRecord {
@@ -595,6 +596,7 @@ interface ContainerMetadataRecord {
     searchText: string;
     status: string;
     type: string;
+    giteeUsed: boolean;
     service_id: string;
     user_id: string;
     created_at: string;
@@ -622,7 +624,12 @@ function renderContainerTypeFilter(): string {
         value: entry.type,
         label: entry.label,
     })));
-    return `<label class="control-inline"><span>类型过滤</span>${renderStyledSelect('data-type-filter', options)}</label>`;
+    const giteeOptions: SelectOption[] = [
+        { value: 'all', label: '全部' },
+        { value: 'used', label: '使用码云' },
+        { value: 'unused', label: '未使用码云' },
+    ];
+    return `<label class="control-inline"><span>类型过滤</span>${renderStyledSelect('data-type-filter', options)}</label><label class="control-inline"><span>码云状态</span>${renderStyledSelect('data-gitee-filter', giteeOptions)}</label>`;
 }
 
 function renderImageOptions(images: ImageListItem[], defaultImages: AdminDefaultImage[]): SelectOption[] {

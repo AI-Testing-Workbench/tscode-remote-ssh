@@ -365,9 +365,22 @@ describe('Admin Webview search', () => {
 
         expect(metadata).toEqual({
             id: 'svc-1', service_id: 'svc-1', user_id: 'user-7', created_at: '2026-12-20T10:00:00Z',
-            searchText: expect.stringContaining('registry/team/image:v1'), status: 'running', type: 'testagent_cloud',
+            searchText: expect.stringContaining('registry/team/image:v1'), status: 'running', type: 'testagent_cloud', giteeUsed: false,
         });
         expect(JSON.stringify(metadata)).not.toContain('must-not-cross-webview');
+    });
+
+    it('marks containers as using Gitee when any trimmed repository field is non-empty, excluding branch', () => {
+        const base = {
+            service_id: 'svc-1', user_id: 'user-7', image: 'image', status: 'Running', created_at: '2026-12-20T10:00:00Z',
+            container_id: 'physical-1', endpoint: '', file_share_url: '', type: 'testagent_cloud', business_deleted: false,
+            authorize_general_account: false, gitee_url: '', gitee_user: '', gitee_repository: '', gitee_branch: '',
+        };
+        expect(renderContainerMetadata({ ...base, gitee_user: ' user ' } as never).giteeUsed).toBe(true);
+        expect(renderContainerMetadata({ ...base, gitee_repository: ' repo ' } as never).giteeUsed).toBe(true);
+        expect(renderContainerMetadata({ ...base, gitee_url: ' https://gitee.test ' } as never).giteeUsed).toBe(true);
+        expect(renderContainerMetadata({ ...base, gitee_branch: 'main' } as never).giteeUsed).toBe(false);
+        expect(renderContainerMetadata({ ...base, gitee_user: '  ', gitee_repository: '\t', gitee_url: '' } as never).giteeUsed).toBe(false);
     });
 
     it('requests only the visible missing cards in one bounded request and ignores stale responses', () => {
@@ -636,6 +649,45 @@ describe('Admin Webview search', () => {
         expect(items.children[0]).toBe(rows[0]);
         expect(controls?.getAttribute('data-sort-direction')).toBe('asc');
         expect(sortToggle?.querySelector('[data-sort-label]')?.textContent).toBe('升序');
+    });
+
+    it('filters containers by Gitee usage, restores the selection, and resets pagination', () => {
+        const { document, items, rows, indicator } = createSearchDocument();
+        rows.forEach(row => items.removeChild(row));
+        const panel = document.querySelector('[data-tab-panel]');
+        const controls = document.querySelector('[data-list-controls]');
+        controls?.setAttribute('data-list-kind', 'containers');
+        const giteeFilter = new FakeElement('select', { 'data-gitee-filter': '', value: 'all' });
+        giteeFilter.options.push({ value: 'all' }, { value: 'used' }, { value: 'unused' });
+        controls?.appendChild(giteeFilter);
+        const source = new FakeElement('script', { 'data-container-data': '' });
+        source.textContent = JSON.stringify([
+            { id: 'used-1', searchText: 'used', status: 'running', type: 'testagent_cloud', giteeUsed: true, service_id: 'used-1', user_id: 'user', created_at: '2026' },
+            { id: 'unused-1', searchText: 'unused', status: 'running', type: 'testagent_cloud', giteeUsed: false, service_id: 'unused-1', user_id: 'user', created_at: '2025' },
+        ]);
+        panel?.appendChild(source);
+        const runtime = runSearchScript(document);
+        const initialRequest = runtime.messages.find(message => (message as { command?: string }).command === 'containerCards') as { requestId: string };
+        runtime.dispatchMessage({ command: 'containerCards', requestId: initialRequest.requestId, records: [] });
+
+        controls?.setAttribute('data-page', '9');
+        giteeFilter.value = 'used';
+        document.dispatch('change', giteeFilter);
+
+        expect(indicator.textContent).toContain('共1 个条目');
+        expect(controls?.getAttribute('data-page')).toBe('1');
+        expect(runtime.getState()).toMatchObject({ lists: { containers: { giteeFilter: 'used' } } });
+
+        runtime.dispatchMessage({ command: 'containersPatch', upsert: [{
+            id: 'used-1', searchText: 'used', status: 'running', type: 'testagent_cloud', giteeUsed: false,
+            service_id: 'used-1', user_id: 'user', created_at: '2026',
+        }], removed: [], order: ['used-1', 'unused-1'] });
+        expect(indicator.textContent).toContain('共0 个条目');
+
+        giteeFilter.value = 'all';
+        runSearchScript(document, { lists: { containers: { giteeFilter: 'unused' } } });
+        expect(giteeFilter.value).toBe('unused');
+        expect(indicator.textContent).toContain('共1 个条目');
     });
 
     it('filters a maintenance type named all without confusing it with the all-types option', () => {
