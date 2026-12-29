@@ -1,7 +1,7 @@
 import type { ContainerConfigEntry } from '../containerConfig';
 
-export type ContainerTypeValue = 'testagent_cloud' | 'testagent_cloud_chrome' | 'autotest_cloud' | 'evaluation_cloud';
-export type ContainerCreationTypeValue = Exclude<ContainerTypeValue, 'evaluation_cloud'>;
+export type ContainerTypeValue = 'testagent_cloud' | 'testagent_cloud_chrome' | 'autotest_cloud';
+export type ContainerCreationTypeValue = ContainerTypeValue;
 
 export function isContainerCreationTypeValue(value: unknown): value is ContainerCreationTypeValue {
     return value === 'testagent_cloud'

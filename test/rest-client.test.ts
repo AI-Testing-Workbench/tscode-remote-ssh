@@ -255,22 +255,21 @@ describe('RestClient', () => {
         expect(readJsonBody(requests[0])).toEqual({ user_id: 'user-1' });
     });
 
-    it('accepts all four container types for public queries and the three logical default groups', async () => {
+    it('accepts supported container types for public queries and logical default groups', async () => {
         const { requests, transport } = createTransport(jsonResponse(200, {}));
         const client = new RestClient('https://api.example.test', { transport, operatorUserId: 'admin-1' });
-        const types = ['testagent_cloud', 'testagent_cloud_chrome', 'evaluation_cloud', 'autotest_cloud'] as const;
+        const types = ['testagent_cloud', 'testagent_cloud_chrome', 'autotest_cloud'] as const;
 
         for (const type of types) {
             await client.user.getServiceIds({ user_id: 'user-1', container_type: type });
         }
-        for (const type of ['testagent_cloud', 'evaluation_cloud', 'autotest_cloud'] as const) {
+        for (const type of ['testagent_cloud', 'autotest_cloud'] as const) {
             await client.admin.getDefaultImage(type);
         }
 
-        expect(requests.slice(0, 4).map(request => request.url.search)).toEqual(types.map(type => `?user_id=user-1&container_type=${type}`));
-        expect(requests.slice(4).map(request => request.url.search)).toEqual([
+        expect(requests.slice(0, 3).map(request => request.url.search)).toEqual(types.map(type => `?user_id=user-1&container_type=${type}`));
+        expect(requests.slice(3).map(request => request.url.search)).toEqual([
             '?container_type=testagent_cloud',
-            '?container_type=evaluation_cloud',
             '?container_type=autotest_cloud',
         ]);
     });
