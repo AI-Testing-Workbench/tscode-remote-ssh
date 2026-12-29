@@ -42,7 +42,7 @@ import {
 } from './containerOperations';
 import { getRemoteSettings, RemoteSettings } from './settings';
 import { UserIdProvider } from './user';
-import { parseGiteeRepositoryUrl as parseRepositoryUrl } from './giteeRepository';
+import { isValidGitBranchName, parseGiteeRepositoryFields, parseGiteeRepositoryUrl as parseSharedGiteeRepositoryUrl } from './giteeRepository';
 import { renderAdminChromeContent, renderAdminContent, renderAdminPage, renderContainerMetadata, renderContainerRecord } from './adminWebview/view';
 import { isValidContainerLimitResponse } from './adminWebview/resourceLimits';
 import { ADMIN_DEFAULT_IMAGE_GROUPS, containerTypeOf } from './adminWebview/containerTypes';
@@ -2367,18 +2367,21 @@ function toAdminCreateRequest(message: Record<string, unknown>): AdminCreateCont
             throw new AdminPanelInputValidationError('需要完整填写码云用户名、仓库名和网址前缀');
         }
         if (giteeUser !== undefined) {
-            request.gitee_user = giteeUser;
-        }
-        if (giteeRepository !== undefined) {
-            request.gitee_repository = giteeRepository;
-        }
-        if (giteeUrl !== undefined) {
-            request.gitee_url = giteeUrl;
+            const parsed = parseGiteeRepositoryFields(giteeUser, giteeRepository!, giteeUrl!);
+            if (!parsed) {
+                throw new AdminPanelInputValidationError('码云地址格式无效');
+            }
+            request.gitee_user = parsed.user;
+            request.gitee_repository = parsed.repository;
+            request.gitee_url = parsed.url;
         }
     }
     if (giteeMode === 'full' || giteeMode === 'parts') {
         const giteeBranch = optionalText(message.gitee_branch);
         if (giteeBranch !== undefined) {
+            if (!isValidGitBranchName(giteeBranch)) {
+                throw new AdminPanelInputValidationError('码云分支格式错误，请输入正确的分支名');
+            }
             request.gitee_branch = giteeBranch;
         }
         request.authorize_general_account = asBoolean(message.authorize_general_account, false);
@@ -2424,8 +2427,7 @@ function toAdminCreateRequest(message: Record<string, unknown>): AdminCreateCont
 }
 
 function parseGiteeRepositoryUrl(value: string): Pick<AdminCreateContainerRequest, 'gitee_user' | 'gitee_repository' | 'gitee_url'> {
-    const normalizedValue = value.trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
-    const parsed = parseRepositoryUrl(normalizedValue);
+    const parsed = parseSharedGiteeRepositoryUrl(value);
     if (!parsed) {
         throw new AdminPanelInputValidationError('码云地址格式无效');
     }

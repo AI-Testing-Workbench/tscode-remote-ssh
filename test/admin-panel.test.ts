@@ -2947,6 +2947,43 @@ describe('AdminPanel', () => {
         expect(adminApi.createContainer).not.toHaveBeenCalled();
     });
 
+    it('validates separate Gitee fields and branches before creating a container', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, {
+            command: 'createContainer', user_id: 'user-2', giteeMode: 'parts',
+            gitee_user: 'alice/rejected', gitee_repository: 'repo', gitee_url: 'https://gitee.com',
+        });
+        await send(panel, {
+            command: 'createContainer', user_id: 'user-2', giteeMode: 'parts',
+            gitee_user: 'alice', gitee_repository: 'repo', gitee_url: 'https://gitee.com', gitee_branch: 'bad branch',
+        });
+
+        expect(adminApi.createContainer).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenNthCalledWith(1, '码云地址格式无效');
+        expect(vscode.window.showErrorMessage).toHaveBeenNthCalledWith(2, '码云分支格式错误，请输入正确的分支名');
+    });
+
+    it('does not strip query or fragment data from the full Gitee address', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, {
+            command: 'createContainer', user_id: 'user-2', giteeMode: 'full',
+            gitee_full_url: 'https://gitee.com/alice/repo?tab=readme',
+        });
+
+        expect(adminApi.createContainer).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('码云地址格式无效');
+    });
+
     it('renders a page error when the current user ID is unavailable', async () => {
         const panel = createWebviewPanel();
         vscode.window.createWebviewPanel.mockReturnValue(panel as never);
@@ -3308,7 +3345,7 @@ describe('AdminPanel', () => {
             command: 'createContainer',
             user_id: 'user-4',
             giteeMode: 'full',
-            gitee_full_url: 'https://gitee.com/alice/repo/tree/main?tab=readme',
+            gitee_full_url: 'https://gitee.com/alice/repo',
         });
         await send(panel, { command: 'setLimit', container_limit: '4', cpu_r: '2', cpu: '2', memory_r: '4', memory: '4' });
         await send(panel, { command: 'containerAction', serviceId: 'service-1', action: 'start' });

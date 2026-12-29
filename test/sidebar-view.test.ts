@@ -1745,7 +1745,11 @@ describe('SidebarViewProvider', () => {
             endpoint: '10.0.0.5:2222',
         } as never));
         const values = ['https://gitee.com/alice/repo.git', 'main'];
-        const showInputBox = vi.fn(async () => values.shift());
+        const inputBoxOptions: import('vscode').InputBoxOptions[] = [];
+        const showInputBox = vi.fn(async (options: import('vscode').InputBoxOptions) => {
+            inputBoxOptions.push(options);
+            return values.shift();
+        });
         const showQuickPick = vi.fn(async (items: readonly ContainerTypeChoice[]) => items[0]);
         const sync = { refresh: vi.fn(async () => ({ containers: [], changed: false })) };
         const provider = createProvider({ state, config, publicApi, userApi, sync, showInputBox, showQuickPick });
@@ -1772,6 +1776,9 @@ describe('SidebarViewProvider', () => {
             prompt: '码云分支 (可选)',
             ignoreFocusOut: true,
         }));
+        const branchInputOptions = inputBoxOptions[1];
+        expect(branchInputOptions.validateInput?.('bad branch')).toBe('码云分支格式错误，请输入正确的分支名');
+        expect(branchInputOptions.validateInput?.('')).toBeUndefined();
         expect(showQuickPick).toHaveBeenCalledWith([
             {
                 label: '默认镜像',
@@ -1875,6 +1882,19 @@ describe('SidebarViewProvider', () => {
             gitee_repository: 'edited-repo',
             gitee_branch: 'release',
         }, { initializationSignal: expect.any(AbortSignal) });
+    });
+
+    it('rejects an invalid Gitee branch before calling the create API', async () => {
+        const publicApi = createPublicApi();
+        const values = ['https://gitee.com/alice/repo', 'bad branch'];
+        const showInputBox = vi.fn(async () => values.shift());
+        const showQuickPick = vi.fn(async (items: readonly ContainerTypeChoice[]) => items[0]);
+        const provider = createProvider({ publicApi, showInputBox, showQuickPick });
+
+        await provider.createContainerFromPrompt();
+
+        expect(publicApi.createContainer).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('码云分支格式错误，请输入正确的分支名', { modal: true });
     });
 
     it('falls back to the original editable inputs when history is empty', async () => {
@@ -2083,7 +2103,7 @@ describe('SidebarViewProvider', () => {
 
         expect(showInputBox).toHaveBeenCalledOnce();
         expect(publicApi.createContainer).not.toHaveBeenCalled();
-        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('码云仓库地址格式无效', { modal: true });
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('码云仓库地址格式无效！\n请勿直接粘贴码云仓库的地址，请使用 克隆/下载 按钮提供的 URL。', { modal: true });
     });
 
     it('does not write configuration when the create response has an invalid endpoint', async () => {

@@ -20,7 +20,7 @@ import {
 } from './containerOperations';
 import { ContainerInitializationError, type ContainerInitializationPoller } from './containerInitializationPoller';
 import { formatContainerEndpoint, InvalidContainerEndpointError, parseContainerEndpoint } from './containerEndpoint';
-import { parseGiteeRepositoryUrl } from './giteeRepository';
+import { isValidGitBranchName, parseGiteeRepositoryUrl } from './giteeRepository';
 import { getEffectiveRemoteUserName, getRemoteSettings, type RemoteSettings } from './settings';
 import { WEBVIEW_SCRIPT } from './webviewScript';
 import { UserIdProvider } from './user';
@@ -1383,7 +1383,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
             const parsedRepository = parseGiteeRepositoryUrl(normalizedGiteeInput);
             if (!parsedRepository) {
                 if (this.isActiveView(context)) {
-                    this.showError('码云仓库地址格式无效', false);
+                    this.showError('码云仓库地址格式无效！\n请勿直接粘贴码云仓库的地址，请使用 克隆/下载 按钮提供的 URL。', false);
                 }
                 return;
             }
@@ -1397,6 +1397,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                 placeHolder: 'master',
                 ...(initialGiteeBranch !== undefined ? { value: initialGiteeBranch } : {}),
                 ignoreFocusOut: true,
+                validateInput: value => value.trim() && !isValidGitBranchName(value.trim()) ? '码云分支格式错误，请输入正确的分支名' : undefined,
             });
             if (giteeBranch === undefined) {
                 return;
@@ -1405,6 +1406,10 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                 return;
             }
             normalizedGiteeBranch = giteeBranch.trim();
+            if (normalizedGiteeBranch && !isValidGitBranchName(normalizedGiteeBranch)) {
+                this.showError('码云分支格式错误，请输入正确的分支名', false);
+                return;
+            }
         }
         const initializationController = new AbortController();
         this.initializationControllers.set(initializationController, context);
