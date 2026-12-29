@@ -249,7 +249,14 @@ describe('SidebarViewProvider', () => {
         expect(view.webview.html).toContain('class="help-link-label">帮助手册</span>');
         expect(view.webview.html).toContain('M12 7.5c-1.5-2.3-4.3-3.5-8-3.5');
         expect(view.webview.html).toContain('.app-bar { display: flex; flex-wrap: nowrap; align-items: center;');
-        expect(view.webview.html).toContain('.help-link { width: auto; height: 42px; min-height: 42px; display: inline-flex; align-items: center; flex: 0 0 auto; gap: 6px; padding: 0 8px; border: 1px solid var(--outline); border-radius: 12px;');
+        expect(view.webview.html).toContain('.help-link { width: auto; height: 42px; min-height: 42px; display: inline-flex; align-items: center; flex: 0 0 auto; gap: 6px; padding: 0 8px; border: 1px solid transparent; border-radius: 12px;');
+        expect(view.webview.html).toContain('linear-gradient(var(--surface), var(--surface)) padding-box, linear-gradient(120deg, #46b3f2, #2878f5, #4dcac0) border-box');
+        expect(view.webview.html).toContain('linear-gradient(90deg, #193c9e, #006c78) padding-box, linear-gradient(120deg, #46b3f2, #2878f5, #4dcac0) border-box');
+        expect(view.webview.html).toContain('.help-link:hover { border-color: transparent;');
+        expect(view.webview.html).toContain('.vscode-light .help-link { background: linear-gradient(var(--surface), var(--surface)) padding-box, linear-gradient(90deg, #2348db 0%, #087cbf 50%, #00846f 100%) border-box; }');
+        expect(view.webview.html).toContain('.vscode-light .help-link:hover { background: linear-gradient(90deg, #193c9e, #006c78) padding-box, linear-gradient(90deg, #2348db 0%, #087cbf 50%, #00846f 100%) border-box; }');
+        expect(view.webview.html).toContain('.vscode-high-contrast .help-link, .vscode-high-contrast-light .help-link { border-color: var(--vscode-contrastBorder, CanvasText);');
+        expect(view.webview.html).toContain('@media (forced-colors: active) { .help-link, .help-link:hover { border-color: CanvasText; color: CanvasText; background: Canvas; } }');
         expect(view.webview.html).toContain('.help-link:focus-visible { outline: 1px solid var(--vscode-focusBorder);');
         expect(view.webview.html).toContain('.help-link { min-width: 0; gap: 4px; padding: 0 5px; }');
         expect(view.webview.html).toContain('.icon-button-search { width: 28px; flex-basis: 28px; }');

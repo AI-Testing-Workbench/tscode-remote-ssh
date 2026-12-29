@@ -2351,10 +2351,15 @@ function renderDocument(body: string): string {
         .icon { width: 18px; height: 18px; flex: 0 0 18px; }
         .sidebar { width: 100%; max-width: none; margin: 0; }
         .app-bar { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-        .help-link { width: auto; height: 42px; min-height: 42px; display: inline-flex; align-items: center; flex: 0 0 auto; gap: 6px; padding: 0 8px; border: 1px solid var(--outline); border-radius: 12px; color: var(--on-surface-variant); background: transparent; font-size: 12px; line-height: 1.2; text-decoration: none; white-space: nowrap; }
+        .help-link { width: auto; height: 42px; min-height: 42px; display: inline-flex; align-items: center; flex: 0 0 auto; gap: 6px; padding: 0 8px; border: 1px solid transparent; border-radius: 12px; color: var(--on-surface-variant); background: linear-gradient(var(--surface), var(--surface)) padding-box, linear-gradient(120deg, #46b3f2, #2878f5, #4dcac0) border-box; font-size: 12px; line-height: 1.2; text-decoration: none; white-space: nowrap; }
         .help-link .icon { width: 16px; height: 16px; flex: 0 0 16px; }
-        .help-link:hover { border-color: var(--outline); color: var(--on-surface); background: var(--surface-container-high); }
+        .help-link:hover { border-color: transparent; color: #ffffff; background: linear-gradient(90deg, #193c9e, #006c78) padding-box, linear-gradient(120deg, #46b3f2, #2878f5, #4dcac0) border-box; }
         .help-link:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+        .vscode-light .help-link { background: linear-gradient(var(--surface), var(--surface)) padding-box, linear-gradient(90deg, #2348db 0%, #087cbf 50%, #00846f 100%) border-box; }
+        .vscode-light .help-link:hover { background: linear-gradient(90deg, #193c9e, #006c78) padding-box, linear-gradient(90deg, #2348db 0%, #087cbf 50%, #00846f 100%) border-box; }
+        .vscode-high-contrast .help-link, .vscode-high-contrast-light .help-link { border-color: var(--vscode-contrastBorder, CanvasText); background: var(--surface); }
+        .vscode-high-contrast .help-link:hover, .vscode-high-contrast-light .help-link:hover { color: var(--vscode-foreground, CanvasText); background: var(--surface-container-high); }
+        @media (forced-colors: active) { .help-link, .help-link:hover { border-color: CanvasText; color: CanvasText; background: Canvas; } }
         .section-kicker { display: block; color: var(--on-surface-variant); font-size: 10px; font-weight: 700; letter-spacing: .14em; line-height: 1.2; }
         .toolbar-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 1px; flex: 0 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; padding: 2px; border: 1px solid var(--outline); border-radius: 12px; background: var(--surface-container); scrollbar-width: none; }
         .toolbar-actions::-webkit-scrollbar { display: none; }
