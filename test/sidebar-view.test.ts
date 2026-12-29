@@ -376,6 +376,9 @@ describe('SidebarViewProvider', () => {
         expect(view.webview.html).toContain('<div class="file-container-table-header" role="row">');
         expect(view.webview.html).toContain('<span class="file-table-service-header" role="columnheader">服务</span>');
         expect(view.webview.html).toContain('<span class="file-table-share-header" role="columnheader">产物共享链接</span>');
+        expect(view.webview.html).toContain('<span class="file-table-rebuild-header" role="columnheader">基于产物重建</span>');
+        expect(view.webview.html).toMatch(/file-table-service-header[\s\S]*?file-table-rebuild-header[\s\S]*?file-table-share-header/);
+        expect(view.webview.html).toContain('.file-container-table-header, .file-container-main-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto;');
         expect(view.webview.html).not.toContain('有效期</span>');
         expect(view.webview.html).toContain('<button class="service-copy-button');
         expect(view.webview.html).toContain('>运行中</span>');
@@ -409,9 +412,17 @@ describe('SidebarViewProvider', () => {
         expect(view.webview.html).not.toMatch(/<button[^>]*data-action="(?:connect|restart|delete)"/);
         expect(view.webview.html).toMatch(/data-action="openContainerFileShare" data-service-id="file-active"[^>]*>[\s\S]*?打开/);
         expect(view.webview.html).toMatch(/data-action="openContainerFileShare" data-service-id="file-expired"[^>]*disabled>[\s\S]*?打开/);
+        expect(view.webview.html).toMatch(/data-action="rebuildExpiredContainer" data-service-id="file-expired"[^>]*>重建<\/button>/);
+        expect(view.webview.html).toMatch(/data-action="rebuildExpiredContainer" data-service-id="file-active"[^>]*disabled>重建<\/button>/);
+        expect(view.webview.html).toMatch(/data-action="rebuildExpiredContainer" data-service-id="file-running"[^>]*disabled>重建<\/button>/);
+        for (const serviceId of ['file-pending', 'file-failed', 'file-unknown', 'file-near-expiry']) {
+            expect(view.webview.html).toMatch(new RegExp(
+                `data-action="rebuildExpiredContainer" data-service-id="${serviceId}"[^>]*disabled>重建</button>`,
+            ));
+        }
         expect(view.webview.html).toContain('.file-container-table .file-container-card { padding: 0; border: 0; border-top: 1px solid var(--outline);');
         expect(view.webview.html).toContain('.file-container-card .service-name { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; overflow-wrap: normal; text-overflow: ellipsis; white-space: nowrap;');
-        expect(view.webview.html).toContain('.file-container-table-header, .file-container-main-row { display: grid; grid-template-columns: minmax(0, 1fr) auto;');
+        expect(view.webview.html).toContain('.file-container-table-header, .file-container-main-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto;');
         expect(view.webview.html).toContain('.file-card-actions { display: flex; align-items: center; justify-content: center;');
         expect(view.webview.html).toContain('.file-expiration-row { display: grid; justify-items: center;');
         expect(view.webview.html).toContain('border-radius: 999px; color: var(--primary);');
@@ -419,15 +430,16 @@ describe('SidebarViewProvider', () => {
         const runningCard = view.webview.html.match(/<article class="container-card file-container-card" data-service-id="file-running"[\s\S]*?<\/article>/)?.[0] ?? '';
         const nearExpiryCard = view.webview.html.match(/<article class="container-card file-container-card" data-service-id="file-near-expiry"[\s\S]*?<\/article>/)?.[0] ?? '';
         const expiredCard = view.webview.html.match(/<article class="container-card file-container-card" data-service-id="file-expired"[\s\S]*?<\/article>/)?.[0] ?? '';
-        expect((activeCard.match(/<button\b/g) ?? [])).toHaveLength(2);
+        expect((activeCard.match(/<button\b/g) ?? [])).toHaveLength(3);
         expect(runningCard).not.toContain('class="expiration-status');
         expect(expiredCard).toContain('title="expired-user/expired-repo">expired-user/expired-repo</strong>');
         expect(nearExpiryCard).toContain('class="expiration-status warning">此云端服务剩余有效时间不足 1 小时');
         expect(activeCard).toContain('class="file-container-main-row" role="row"');
         expect(activeCard).toContain('class="file-expiration-row" role="row"');
-        expect(activeCard).toContain('class="file-expiration-cell" role="cell" aria-colspan="2"');
+        expect(activeCard).toContain('class="file-expiration-cell" role="cell" aria-colspan="3"');
         expect(activeCard).toContain('class="file-card-actions" role="cell"');
         expect(activeCard).toContain('class="action-button file-share-button');
+        expect(activeCard).toMatch(/data-action="rebuildExpiredContainer"[\s\S]*?data-action="openContainerFileShare"/);
         expect(activeCard).toMatch(/class="file-container-main-row"[\s\S]*?class="file-expiration-row"/);
         expect(activeCard).not.toContain('file-container-details');
         expect(activeCard).not.toContain('服务 ID:');
@@ -442,6 +454,173 @@ describe('SidebarViewProvider', () => {
         await flushMessages();
         expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('file-active');
         expect(vscode.window.showInformationMessage).not.toHaveBeenCalledWith('云端沙箱标识码已复制，请按需联系支持人员获取帮助');
+    });
+
+    it('rebuilds an expired C104 record through the public API after confirmation and returns to services first', async () => {
+        const userApi = createUserApi(false);
+        userApi.getContainerFiles = vi.fn(async () => ({
+            containers: [fileContainer('expired-rebuild', {
+                type: 'autotest_cloud',
+                status: 'expired',
+                gitee_user: 'old-user',
+                gitee_repository: 'old-repository',
+            })],
+        }));
+        const view = createWebviewView();
+        let pageAtCreate: string | undefined;
+        const publicApi = createPublicApi(userApi);
+        publicApi.createContainer = vi.fn(async () => {
+            pageAtCreate = view.webview.html;
+            return {
+                service_id: 'replacement-service',
+                status: 'pending',
+                endpoint: '10.0.0.5:22',
+                auto_test_id: null,
+                source_business_id: null,
+                task_type: null,
+            } as never;
+        });
+        const showQuickPick = vi.fn(async (items: readonly ContainerTypeChoice[]) => items[0]);
+        const showInputBox = vi.fn(async () => undefined);
+        const config = createConfig();
+        const provider = createProvider({ userApi, publicApi, config, view, showQuickPick, showInputBox });
+        vscode.window.showInformationMessage.mockResolvedValue('确认' as never);
+
+        await provider.resolveWebviewView(view as never);
+        view.fireMessage({ command: 'toggleContainerFiles', requestId: 'open-expired-rebuild' });
+        await flushMessages();
+        view.fireMessage({ command: 'rebuildExpiredContainer', serviceId: 'expired-rebuild', requestId: 'rebuild-expired-1' });
+        await vi.waitFor(() => expect(publicApi.createContainer).toHaveBeenCalledOnce());
+        await flushMessages();
+
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
+            '即将基于旧的历史产物数据创建新的云端沙箱\n请确认是否重建？',
+            { modal: true },
+            '确认',
+        );
+        expect(pageAtCreate).toContain('data-sidebar-page="services"');
+        expect(publicApi.createContainer).toHaveBeenCalledWith({
+            plugin_id: 'test-tech.tscode-remote-ssh',
+            type: 'autotest_cloud',
+            from: 'expired-rebuild',
+        }, expect.anything());
+        expect(JSON.stringify(vi.mocked(publicApi.createContainer).mock.calls)).not.toMatch(/gitee/i);
+        expect(showQuickPick).not.toHaveBeenCalled();
+        expect(showInputBox).not.toHaveBeenCalled();
+        expect(config.upsertContainer).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+            serviceId: 'replacement-service',
+            host: 'old-user/old-repository',
+        }), expect.anything());
+    });
+
+    it('leaves the artifact page unchanged when rebuild is cancelled and rejects forged or invalid requests', async () => {
+        const userApi = createUserApi(false);
+        userApi.getContainerFiles = vi.fn(async () => ({
+            containers: [
+                fileContainer('running-record', { status: 'running' }),
+                fileContainer('invalid-type-record', { status: 'expired', type: 'unknown_cloud' as never }),
+                fileContainer('expired-record', { status: 'expired' }),
+            ],
+        }));
+        const view = createWebviewView();
+        const publicApi = createPublicApi(userApi);
+        const provider = createProvider({ userApi, publicApi, view });
+        vscode.window.showInformationMessage.mockResolvedValue(undefined);
+
+        await provider.resolveWebviewView(view as never);
+        view.fireMessage({ command: 'toggleContainerFiles', requestId: 'open-rebuild-cancel' });
+        await flushMessages();
+        view.fireMessage({ command: 'rebuildExpiredContainer', serviceId: 'running-record', requestId: 'forged-running' });
+        view.fireMessage({ command: 'rebuildExpiredContainer', serviceId: 'invalid-type-record', requestId: 'forged-type' });
+        view.fireMessage({ command: 'rebuildExpiredContainer', serviceId: 'missing-record', requestId: 'forged-missing' });
+        await flushMessages();
+
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+        expect(publicApi.createContainer).not.toHaveBeenCalled();
+
+        view.fireMessage({ command: 'rebuildExpiredContainer', serviceId: 'expired-record', requestId: 'cancel-rebuild' });
+        await flushMessages();
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(
+            '即将基于旧的历史产物数据创建新的云端沙箱\n请确认是否重建？',
+            { modal: true },
+            '确认',
+        );
+        expect(view.webview.html).toContain('data-sidebar-page="files"');
+        expect(publicApi.createContainer).not.toHaveBeenCalled();
+    });
+
+    it('revalidates the C104 record after confirmation and deduplicates repeated rebuild requests', async () => {
+        const userApi = createUserApi(false);
+        userApi.getContainerFiles = vi.fn()
+            .mockResolvedValueOnce({ containers: [fileContainer('changing-record', { status: 'expired' })] })
+            .mockResolvedValue({ containers: [fileContainer('changing-record', { status: 'running' })] });
+        const view = createWebviewView();
+        const publicApi = createPublicApi(userApi);
+        const provider = createProvider({ userApi, publicApi, view });
+        let resolveConfirmation!: (value: string | undefined) => void;
+        vscode.window.showInformationMessage.mockImplementation(() => new Promise(resolve => { resolveConfirmation = resolve; }));
+
+        await provider.resolveWebviewView(view as never);
+        view.fireMessage({ command: 'toggleContainerFiles', requestId: 'open-rebuild-race' });
+        await flushMessages();
+        view.fireMessage({ command: 'rebuildExpiredContainer', serviceId: 'changing-record', requestId: 'duplicate-rebuild' });
+        await vi.waitFor(() => expect(vscode.window.showInformationMessage).toHaveBeenCalledOnce());
+        view.fireMessage({ command: 'rebuildExpiredContainer', serviceId: 'changing-record', requestId: 'duplicate-rebuild' });
+        view.fireMessage({ command: 'refresh', requestId: 'refresh-during-confirmation' });
+        await flushMessages();
+        resolveConfirmation('确认');
+        await flushMessages();
+        await flushMessages();
+
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledOnce();
+        expect(publicApi.createContainer).not.toHaveBeenCalled();
+        expect(view.webview.html).toContain('data-sidebar-page="files"');
+    });
+
+    it('ignores a stale confirmation after leaving and reopening the artifact page', async () => {
+        const userApi = createUserApi(false);
+        userApi.getContainerFiles = vi.fn(async () => ({ containers: [fileContainer('expired-record', { status: 'expired' })] }));
+        const view = createWebviewView();
+        const publicApi = createPublicApi(userApi);
+        const provider = createProvider({ userApi, publicApi, view });
+        let resolveConfirmation!: (value: string | undefined) => void;
+        vscode.window.showInformationMessage.mockImplementation(() => new Promise(resolve => { resolveConfirmation = resolve; }));
+
+        await provider.resolveWebviewView(view as never);
+        view.fireMessage({ command: 'toggleContainerFiles' });
+        await flushMessages();
+        view.fireMessage({ command: 'rebuildExpiredContainer', serviceId: 'expired-record' });
+        await vi.waitFor(() => expect(vscode.window.showInformationMessage).toHaveBeenCalledOnce());
+        view.fireMessage({ command: 'returnToServices' });
+        await flushMessages();
+        view.fireMessage({ command: 'toggleContainerFiles' });
+        await flushMessages();
+        resolveConfirmation('确认');
+        await flushMessages();
+
+        expect(view.webview.html).toContain('data-sidebar-page="files"');
+        expect(publicApi.createContainer).not.toHaveBeenCalled();
+    });
+
+    it('reports failures from the public API when rebuilding an expired C104 record', async () => {
+        const userApi = createUserApi(false);
+        userApi.getContainerFiles = vi.fn(async () => ({
+            containers: [fileContainer('failed-rebuild', { status: 'expired' })],
+        }));
+        const view = createWebviewView();
+        const publicApi = createPublicApi(userApi);
+        publicApi.createContainer = vi.fn(async () => { throw new Error('rebuild create failed'); });
+        const provider = createProvider({ userApi, publicApi, view });
+        vscode.window.showInformationMessage.mockResolvedValue('确认' as never);
+
+        await provider.resolveWebviewView(view as never);
+        view.fireMessage({ command: 'toggleContainerFiles', requestId: 'open-rebuild-failure' });
+        await flushMessages();
+        view.fireMessage({ command: 'rebuildExpiredContainer', serviceId: 'failed-rebuild', requestId: 'failed-rebuild' });
+        await vi.waitFor(() => expect(publicApi.createContainer).toHaveBeenCalledOnce());
+        await flushMessages();
+
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('rebuild create failed', { modal: true }, '复制');
     });
 
     it('falls back to Gitee names without suffixes when config names are unavailable', async () => {
@@ -2475,6 +2654,32 @@ describe('Webview script', () => {
         expect(WEBVIEW_SCRIPT).toContain('querySelectorAll');
         expect(WEBVIEW_SCRIPT).toContain('startLoading');
         expect(WEBVIEW_SCRIPT).toContain('operationComplete');
+    });
+
+    it('posts a tracked rebuildExpiredContainer action for the selected expired service', () => {
+        const messages: unknown[] = [];
+        const rebuildButton = createScriptElement({
+            'data-action': 'rebuildExpiredContainer',
+            'data-service-id': 'expired-service',
+        });
+        const document = {
+            querySelectorAll: (selector: string): ScriptElement[] => selector === '[data-action]' ? [rebuildButton] : [],
+        };
+        new Script(WEBVIEW_SCRIPT).runInNewContext({
+            acquireVsCodeApi: () => ({ postMessage: (message: unknown) => messages.push(message) }),
+            document,
+            window: { addEventListener: () => undefined },
+        });
+
+        rebuildButton.fire('click', { target: rebuildButton });
+        rebuildButton.fire('click', { target: rebuildButton });
+
+        expect(messages).toEqual([{
+            command: 'rebuildExpiredContainer',
+            serviceId: 'expired-service',
+            requestId: '1',
+        }]);
+        expect(rebuildButton.hasAttribute('disabled')).toBe(true);
     });
 
     it('paginates running and expired file tables independently and resets pages when searching', () => {

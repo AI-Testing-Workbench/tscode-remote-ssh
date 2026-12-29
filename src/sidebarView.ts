@@ -25,7 +25,7 @@ import { getEffectiveRemoteUserName, getRemoteSettings, type RemoteSettings } fr
 import { WEBVIEW_SCRIPT } from './webviewScript';
 import { UserIdProvider } from './user';
 import { PUBLIC_EXTENSION_ID, type PublicUserContainerApi } from './api/publicApi';
-import type { ContainerTypeValue, SessionCountResponse, UserContainerFileSummary } from './api/models';
+import { isContainerCreationTypeValue, type ContainerTypeValue, type ContainerCreationTypeValue, type SessionCountResponse, type UserContainerFileSummary } from './api/models';
 import { RestClient, type UserRestApi } from './api/restClient';
 import {
     isContainerCreationCancelled,
@@ -147,6 +147,13 @@ type SidebarPageMode = 'services' | 'files';
 
 interface SidebarFileContainer extends UserContainerFileSummary {
     displayName: string;
+}
+
+interface RebuildContainerRequest {
+    serviceId: string;
+    type: ContainerCreationTypeValue;
+    giteeUser: string;
+    giteeRepository: string;
 }
 
 interface SidebarFilesState {
@@ -333,13 +340,13 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         return this.preparePage(context);
     }
 
-    public createContainerFromPrompt(context?: SidebarViewContext): Promise<void> {
+    public createContainerFromPrompt(context?: SidebarViewContext, rebuild?: RebuildContainerRequest): Promise<void> {
         if (this.createInFlight) {
             return this.createInFlight;
         }
 
         const viewContext = context ?? this.getViewContext();
-        this.createInFlight = this.performCreateContainer(viewContext)
+        this.createInFlight = this.performCreateContainer(viewContext, rebuild)
             .catch(error => {
                 if (!(error instanceof SidebarActionCancelledError) && this.isActiveView(viewContext)) {
                     this.showError(error);
@@ -790,6 +797,9 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                     }
                     await this.openContainerFileShare(serviceId);
                     return;
+                case 'rebuildExpiredContainer':
+                    await this.rebuildExpiredContainer(context, serviceId);
+                    return;
                 case 'openConfig':
                     if (!this.adminAllowed) {
                         throw new Error('当前用户没有管理员权限');
@@ -1035,6 +1045,57 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         }
     }
 
+    private async rebuildExpiredContainer(context: SidebarViewContext, serviceId: string | undefined): Promise<void> {
+        if (this.cloudMode || this.pageMode !== 'files' || !serviceId) {
+            throw new Error('当前页面不支持此操作');
+        }
+        if (!this.safeIsDisconnected()) {
+            throw new Error('当前连接状态不支持创建云端沙箱');
+        }
+        if (this.createInFlight) {
+            throw new Error('已有服务正在创建，请稍后重试');
+        }
+        const original = this.containerFiles.containers.find(item => item.service_id === serviceId);
+        const originalType = original && isContainerCreationTypeValue(original.type) ? original.type : undefined;
+        if (!original || original.status.toLowerCase() !== 'expired') {
+            throw new Error('仅已过期的云端沙箱可以重建，请刷新产物列表后重试');
+        }
+        if (!originalType) {
+            throw new Error('该云端沙箱的容器类型无效，无法重建');
+        }
+
+        const filesGeneration = this.containerFilesGeneration;
+        const confirmation = await vscode.window.showInformationMessage(
+            '即将基于旧的历史产物数据创建新的云端沙箱\n请确认是否重建？',
+            { modal: true },
+            '确认',
+        );
+        if (confirmation !== '确认' || !this.isCurrentPage(context) || this.pageMode !== 'files'
+            || this.containerFilesGeneration !== filesGeneration) {
+            return;
+        }
+
+        const confirmed = this.containerFiles.containers.find(item => item.service_id === serviceId);
+        if (!confirmed || confirmed.status.toLowerCase() !== 'expired'
+            || !isContainerCreationTypeValue(confirmed.type) || confirmed.type !== originalType) {
+            throw new Error('云端沙箱状态或类型已变化，请刷新产物列表后重试');
+        }
+        if (this.createInFlight) {
+            throw new Error('已有服务正在创建，请稍后重试');
+        }
+        if (this.cloudMode || !this.safeIsDisconnected()) {
+            throw new Error('当前连接状态不支持创建云端沙箱');
+        }
+
+        this.returnToServiceList();
+        await this.createContainerFromPrompt(context, {
+            serviceId: confirmed.service_id,
+            type: originalType,
+            giteeUser: confirmed.gitee_user,
+            giteeRepository: confirmed.gitee_repository,
+        });
+    }
+
     private async connectContainer(serviceId: string | undefined): Promise<void> {
         const container = this.findContainer(serviceId);
         if (!container || !container.remote) {
@@ -1238,7 +1299,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         return removed;
     }
 
-    private async performCreateContainer(context?: SidebarViewContext): Promise<void> {
+    private async performCreateContainer(context?: SidebarViewContext, rebuild?: RebuildContainerRequest): Promise<void> {
         if (this.cloudMode || !this.safeIsDisconnected()) {
             return;
         }
@@ -1271,15 +1332,17 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                 type: 'testagent_cloud_chrome',
             },
         ];
-        const selectedContainerType = await this.showQuickPick(containerTypeOptions, {
-            title,
-            placeHolder: '如无特殊需求请选择默认镜像',
-            canPickMany: false,
-            ignoreFocusOut: true,
-        });
+        const selectedContainerType = rebuild
+            ? { type: rebuild.type }
+            : await this.showQuickPick(containerTypeOptions, {
+                title,
+                placeHolder: '如无特殊需求请选择默认镜像',
+                canPickMany: false,
+                ignoreFocusOut: true,
+            });
         if (
             !selectedContainerType
-            || (selectedContainerType.type !== 'testagent_cloud' && selectedContainerType.type !== 'testagent_cloud_chrome')
+            || !isContainerCreationTypeValue(selectedContainerType.type)
             || !this.isActiveView(context)
         ) {
             return;
@@ -1290,12 +1353,14 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
             { label: '历史', description: '从码云仓库历史记录中选择', type: 'history' },
             { label: '否', description: '不拉取码云仓库', type: 'no' },
         ];
-        const selectedGiteePull = await this.showQuickPick(giteePullOptions, {
-            title,
-            placeHolder: '请选择是否同时拉取指定的码云仓库',
-            canPickMany: false,
-            ignoreFocusOut: true,
-        });
+        const selectedGiteePull = rebuild
+            ? { type: 'no' as const }
+            : await this.showQuickPick(giteePullOptions, {
+                title,
+                placeHolder: '请选择是否同时拉取指定的码云仓库',
+                canPickMany: false,
+                ignoreFocusOut: true,
+            });
         if (
             !selectedGiteePull
             || (selectedGiteePull.type !== 'yes' && selectedGiteePull.type !== 'history' && selectedGiteePull.type !== 'no')
@@ -1411,6 +1476,8 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                 return;
             }
         }
+        const nameGiteeUser = rebuild?.giteeUser ?? normalizedGiteeUser;
+        const nameGiteeRepository = rebuild?.giteeRepository ?? normalizedGiteeRepository;
         const initializationController = new AbortController();
         this.initializationControllers.set(initializationController, context);
         const deletedServiceIds = new Set<string>();
@@ -1420,6 +1487,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
             const created = await this.publicApi.createContainer({
                 plugin_id: PUBLIC_EXTENSION_ID,
                 type: containerType,
+                ...(rebuild ? { from: rebuild.serviceId } : {}),
                 ...(normalizedGiteeUrl ? { gitee_url: normalizedGiteeUrl } : {}),
                 ...(normalizedGiteeUser ? { gitee_user: normalizedGiteeUser } : {}),
                 ...(normalizedGiteeRepository ? { gitee_repository: normalizedGiteeRepository } : {}),
@@ -1461,7 +1529,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                 const existingEntries = this.config.list(document.config)
                     .filter(entry => entry.serviceId !== created.service_id);
                 const usedNames = new Set(existingEntries.map(entry => entry.host).filter(Boolean));
-                const baseName = getContainerHostName(normalizedGiteeUser, normalizedGiteeRepository);
+                const baseName = getContainerHostName(nameGiteeUser, nameGiteeRepository);
                 const host = getUniqueHostName(baseName, usedNames);
                 if (!this.isActiveView(context)) {
                     return false;
@@ -1890,6 +1958,7 @@ function renderContainerFileGroup(
         <div class="file-container-table" role="table" aria-label="${safeLabel}产物" data-files-table="${pageGroup}">
             <div class="file-container-table-header" role="row">
                 <span class="file-table-service-header" role="columnheader">服务</span>
+                <span class="file-table-rebuild-header" role="columnheader">基于产物重建</span>
                 <span class="file-table-share-header" role="columnheader">产物共享链接</span>
             </div>
             ${containers.map(container => renderContainerFileCard(container, activeActions)).join('')}
@@ -1918,12 +1987,13 @@ function renderContainerFileCard(container: SidebarFileContainer, activeActions:
             : '';
     }
     const expirationRow = expiration
-        ? `<div class="file-expiration-row" role="row"><div class="file-expiration-cell" role="cell" aria-colspan="2">${expiration}</div></div>`
+        ? `<div class="file-expiration-row" role="row"><div class="file-expiration-cell" role="cell" aria-colspan="3">${expiration}</div></div>`
         : '';
     const fileShareDisabled = !container.file_share_url.trim();
     const serviceId = escapeHtml(container.service_id);
     const copyAction = findActiveAction(activeActions, 'copyServiceId', container.service_id);
     const shareAction = findActiveAction(activeActions, 'openContainerFileShare', container.service_id);
+    const rebuildAction = findActiveAction(activeActions, 'rebuildExpiredContainer', container.service_id);
     const searchText = [
         container.displayName,
         container.type,
@@ -1941,6 +2011,9 @@ function renderContainerFileCard(container: SidebarFileContainer, activeActions:
                     <span class="status-dot ${statusClass}"></span>
                     <span class="status-label">${escapeHtml(statusLabel)}</span>
                 </div>
+            </div>
+            <div class="file-card-actions" role="cell">
+                <button class="action-button file-rebuild-button${rebuildAction ? ' is-loading' : ''}" data-action="rebuildExpiredContainer" data-service-id="${serviceId}" ${renderActionStateAttributes(!expired, rebuildAction)}>重建</button>
             </div>
             <div class="file-card-actions" role="cell">
                 <button class="action-button file-share-button${shareAction ? ' is-loading' : ''}" data-action="openContainerFileShare" data-service-id="${serviceId}" ${renderActionStateAttributes(fileShareDisabled, shareAction)}>${renderIcon('external')}打开</button>
@@ -2303,9 +2376,10 @@ function renderDocument(body: string): string {
         .container-files-group > h2 { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--on-surface-variant); font-size: 12px; font-weight: 700; }
         .container-files-group > h2 span { min-width: 20px; padding: 0 5px; border-radius: 999px; background: var(--surface-container-high); text-align: center; }
         .file-container-table { display: grid; min-width: 0; }
-        .file-container-table-header, .file-container-main-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-width: 0; }
+        .file-container-table-header, .file-container-main-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; min-width: 0; }
         .file-container-table-header { padding: 0 10px 4px; color: var(--on-surface-variant); font-size: 10px; font-weight: 700; }
         .file-table-share-header { justify-self: center; }
+        .file-table-rebuild-header { justify-self: center; }
         .file-container-table .file-container-card { padding: 0; border: 0; border-top: 1px solid var(--outline); border-radius: 0; background: transparent; box-shadow: none; }
         .file-container-main-row { padding: 10px; }
         .file-service-cell { min-width: 0; }
@@ -2320,6 +2394,8 @@ function renderDocument(body: string): string {
         .file-card-actions .file-share-button:hover { border-color: var(--primary); color: var(--primary); background: var(--surface-container-high); }
         .file-card-actions .file-share-button:disabled { border-color: var(--outline); color: var(--on-surface-variant); background: transparent; }
         .file-card-actions .file-share-button.is-loading::after { border-color: var(--primary); border-top-color: transparent; }
+        .file-card-actions .file-rebuild-button { min-height: 30px; padding: 0 10px; border: 1px solid var(--outline); border-radius: 999px; color: var(--on-surface); background: transparent; white-space: nowrap; }
+        .file-card-actions .file-rebuild-button:disabled { opacity: .5; }
         .file-table-pagination { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 8px 0 2px; color: var(--on-surface-variant); font-size: 11px; }
         .file-table-pagination[hidden] { display: none; }
         .file-table-pagination button { min-height: 28px; padding: 0 9px; border: 1px solid var(--outline); border-radius: 7px; color: var(--on-surface); background: var(--surface-container); font: inherit; }
