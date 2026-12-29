@@ -638,6 +638,39 @@ describe('Admin Webview search', () => {
         expect(sortToggle?.querySelector('[data-sort-label]')?.textContent).toBe('升序');
     });
 
+    it('filters a maintenance type named all without confusing it with the all-types option', () => {
+        const { document, rows } = createSearchDocument();
+        const controls = document.querySelector('[data-list-controls]') as FakeElement;
+        controls.setAttribute('data-list-kind', 'maintenance');
+        const typeSelect = new FakeElement('select', { 'data-type-filter': '', value: 'type:all' });
+        typeSelect.options.push({ value: 'all' }, { value: 'type:all' }, { value: 'type:api_maintenance' });
+        controls.appendChild(typeSelect);
+        rows[0].setAttribute('data-filter-type', 'type:all');
+        rows[1].setAttribute('data-filter-type', 'type:api_maintenance');
+
+        runSearchScript(document);
+
+        expect(rows[0].hidden).toBe(false);
+        expect(rows[1].hidden).toBe(true);
+        typeSelect.value = 'type:api_maintenance';
+        document.dispatch('change', typeSelect);
+        expect(rows[0].hidden).toBe(true);
+        expect(rows[1].hidden).toBe(false);
+    });
+
+    it('restores a maintenance type filter saved before type values were namespaced', () => {
+        const { document } = createSearchDocument();
+        const controls = document.querySelector('[data-list-controls]') as FakeElement;
+        controls.setAttribute('data-list-kind', 'maintenance');
+        const typeSelect = new FakeElement('select', { 'data-type-filter': '', value: 'all' });
+        typeSelect.options.push({ value: 'all' }, { value: 'type:api_maintenance' });
+        controls.appendChild(typeSelect);
+
+        runSearchScript(document, { lists: { maintenance: { typeFilter: 'api_maintenance' } } });
+
+        expect(typeSelect.value).toBe('type:api_maintenance');
+    });
+
     it('filters the current list, resets pagination, and exposes the empty result state', () => {
         const { document, searchInput, rows, items, emptySearch, indicator } = createSearchDocument();
         runSearchScript(document);

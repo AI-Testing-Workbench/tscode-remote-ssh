@@ -34,6 +34,7 @@ import {
     withContainerCreationProgress,
 } from './containerCreationNotifications';
 import { showCopyableErrorMessage } from './copyableErrorMessage';
+import { showMaintenanceAnnouncement } from './maintenanceNotifications';
 
 export type SidebarSyncListener = (result: ContainerSyncResult) => void;
 
@@ -936,7 +937,9 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                 error: message,
             };
             if (hasLoadedData && reportRefreshFailure) {
-                void vscode.window.showErrorMessage(`刷新产物列表失败：${message}`);
+                if (!showMaintenanceAnnouncement(error)) {
+                    void vscode.window.showErrorMessage(`刷新产物列表失败：${message}`);
+                }
             }
         } finally {
             this.containerFilesRefreshInFlight = false;

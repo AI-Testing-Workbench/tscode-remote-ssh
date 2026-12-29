@@ -75,7 +75,7 @@ describe('AdminPanel', () => {
         expect(panel.webview.html).toContain('镜像管理');
         expect(panel.webview.html).toContain('容器管理');
         expect([...panel.webview.html.matchAll(/data-action="tab" data-tab="([^"]+)"/g)].map(match => match[1])).toEqual([
-            'images', 'containers', 'volume', 'whitelist', 'adminUsers', 'dataPivot',
+            'images', 'containers', 'volume', 'whitelist', 'adminUsers', 'maintenance', 'dataPivot',
         ]);
         expect(panel.webview.html).toContain('白名单用户');
         expect(panel.webview.html).toContain('管理员用户');
@@ -1909,6 +1909,339 @@ describe('AdminPanel', () => {
             cpu_r: 1,
             memory_r: 2,
         });
+    });
+
+    it('loads maintenance rules independently, renders known and unknown records safely, and keeps IDs out of search text', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const rules = [
+            { id: 7319, type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:00+05:30', end_at: '2026-12-28T12:00:00+06:30', api_ranges: ['user_create', 'admin_create'] }, scope: 1, announcement: '<maintenance>' },
+            { id: 8420, type: 'future_rule', enabled: false, template: { opaque: '<keep-me>' }, scope: 99, announcement: '' },
+            { id: 9531, type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'], future_field: true }, scope: 0, announcement: '' },
+            { id: 10642, type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: 99, announcement: '' },
+            { id: 11753, type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:01+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: 0, announcement: '' },
+            { id: 12864, type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: 0, announcement: null as unknown as string },
+            { id: 13975, type: 'all', enabled: false, template: {}, scope: 0, announcement: '' },
+        ];
+        adminApi.listMaintenance = vi.fn(async () => rules);
+        adminApi.getMaintenance = vi.fn(async id => rules.find(rule => rule.id === id) as never);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        const initialMarkup = panel.webview.html;
+        expect(adminApi.listMaintenance).not.toHaveBeenCalled();
+        await send(panel, { command: 'ready' });
+        await send(panel, { command: 'selectTab', tab: 'maintenance' });
+        await vi.waitFor(() => expect(getMaintenanceState(adminPanel)?.status).toBe('ready'));
+
+        const markup = getLatestAdminUpdateHtml(panel).split('<script')[0];
+        expect(adminApi.listMaintenance).toHaveBeenCalledOnce();
+        expect(markup).toContain('<div class="resource-items" data-resource-items>');
+        expect(markup).toContain('maintenance-card-heading');
+        expect(markup).toContain('maintenance-announcement');
+        expect(markup).toContain('class="status-chip tag maintenance-status-enabled">已启用</span>');
+        expect(markup).toContain('class="status-chip tag maintenance-status-disabled">已停用</span>');
+        expect(markup).toContain('<small>开始时间</small><strong>2026-12-28 12:30</strong>');
+        expect(markup).toContain('<small>结束时间</small><strong>2026-12-28 13:30</strong>');
+        expect(markup).not.toContain('+05:30');
+        expect(markup).toContain('<small>维护 API</small><strong>用户创建 API、管理员创建 API</strong></span><span><small>用户范围</small><strong>普通用户和白名单用户</strong>');
+        expect(markup).toContain('&lt;maintenance&gt;');
+        expect(markup).toContain('&lt;keep-me&gt;');
+        expect(markup).toContain('<small>用户范围</small><strong>未知范围(99)</strong>');
+        expect(markup).toContain('<small>公告</small><strong>(空)</strong>');
+        expect(markup).toContain('data-list-kind="maintenance" data-default-sort="id" data-default-sort-direction="asc"');
+        expect(markup).toContain('<option value="type:future_rule">未知类型(future_rule)</option>');
+        expect(markup).toContain('<option value="all">全部类型</option>');
+        expect(markup).toContain('<option value="type:all">未知类型(all)</option>');
+        expect(markup).toContain('data-filter-type="type:all"');
+        expect(markup).not.toContain('排列依据');
+        expect(markup.indexOf('排序顺序')).toBeLessThan(markup.indexOf('类型过滤'));
+        expect(markup.indexOf('类型过滤')).toBeLessThan(markup.indexOf('状态过滤'));
+        expect(markup).not.toContain('data-field="timezone"');
+        expect(markup).toContain('class="maintenance-api-select select-wrap custom-select"');
+        expect(initialMarkup).toContain('.select-wrap { position: relative;');
+        expect(initialMarkup).toContain('.maintenance-api-select { flex: 1 1 100%; min-width: 0; }');
+        expect(initialMarkup).toContain('.maintenance-status-enabled { border-color: var(--success); color: var(--success); background: color-mix(in srgb, var(--success) 12%, var(--surface-soft)); }');
+        expect(initialMarkup).toContain('.maintenance-status-disabled { border-color: var(--danger); color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--surface-soft)); }');
+        expect(initialMarkup).toContain('.maintenance-card.collapsible-card { overflow: visible; }');
+        expect(initialMarkup).toContain('.maintenance-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 13px 16px; padding: 18px; }');
+        expect(initialMarkup).toContain('.maintenance-form [data-maintenance-type-fields]:not([hidden]) { display: contents; }');
+        expect(initialMarkup).toContain('.resource-items { display: grid; gap: 10px; }');
+        expect(initialMarkup).not.toContain('.maintenance-items {');
+        expect(markup).not.toContain('data-search-text="7319');
+        expect(markup).not.toContain('data-search-text="8420');
+        expect(markup).toContain('data-action="deleteMaintenance" data-id="8420"');
+        expect(markup).not.toContain('data-action="toggleMaintenance" data-id="8420"');
+        expect(markup).not.toContain('data-action="editMaintenance" data-id="9531"');
+        expect(markup).not.toContain('data-action="toggleMaintenance" data-id="9531"');
+        expect(markup).not.toContain('data-action="editMaintenance" data-id="10642"');
+        expect(markup).not.toContain('data-action="toggleMaintenance" data-id="10642"');
+        expect(markup).not.toContain('data-action="editMaintenance" data-id="11753"');
+        expect(markup).not.toContain('data-action="toggleMaintenance" data-id="11753"');
+        expect(markup).not.toContain('data-action="editMaintenance" data-id="12864"');
+        expect(markup).not.toContain('data-action="toggleMaintenance" data-id="12864"');
+        expect(markup).toContain('data-action="deleteMaintenance" data-id="12864"');
+        await send(panel, { command: 'toggleMaintenance', id: 8420 });
+        expect(adminApi.updateMaintenance).not.toHaveBeenCalled();
+        await send(panel, { command: 'updateMaintenance', id: 8420, type: 'api_maintenance', enabled: true, startTime: '2026-12-28T10:00', endTime: '2026-12-28T11:00', timezone: '+08:00', apiRanges: ['admin_create'], scope: 0, announcement: '' });
+        expect(adminApi.updateMaintenance).not.toHaveBeenCalled();
+        vscode.window.showWarningMessage.mockResolvedValue('删除');
+        await send(panel, { command: 'deleteMaintenance', id: 8420 });
+        expect(adminApi.deleteMaintenance).toHaveBeenCalledWith(8420);
+    });
+
+    it('validates, creates, edits, toggles and confirms deletion of API maintenance rules', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const rule = { id: 47, type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-27T21:00:00-05:00', end_at: '2026-12-28T06:00:00+03:00', api_ranges: ['user_create'] }, scope: 0, announcement: 'planned' };
+        const adminApi = createAdminApi();
+        adminApi.listMaintenance = vi.fn(async () => [rule]);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+        vscode.window.showWarningMessage.mockResolvedValue('删除');
+
+        await adminPanel.open();
+        await send(panel, { command: 'ready' });
+        await send(panel, { command: 'selectTab', tab: 'maintenance' });
+        await vi.waitFor(() => expect(getMaintenanceState(adminPanel)?.status).toBe('ready'));
+        const maintenanceMarkup = getLatestAdminUpdateHtml(panel);
+        expect(maintenanceMarkup).toContain('data-action="editMaintenance" data-id="47"');
+        expect(maintenanceMarkup).toContain('data-field="scope" data-persist-key="maintenance.scope"');
+        expect(maintenanceMarkup).toContain('data-custom-select');
+        expect(maintenanceMarkup).toContain('data-field="enabled" data-persist-key="maintenance.enabled" type="hidden" value="true"');
+        expect(maintenanceMarkup).not.toContain('启用规则');
+        const base = { type: 'api_maintenance', enabled: true, startTime: '2026-12-28T10:00', endTime: '2026-12-28T11:00', timezone: '-04:00', apiRanges: ['user_create'], scope: 0, announcement: '' };
+
+        await send(panel, { command: 'createMaintenance', ...base });
+        expect(adminApi.createMaintenance).toHaveBeenCalledWith({ type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: 0, announcement: '' });
+        await send(panel, { command: 'createMaintenance', ...base, timezone: '+13:45' });
+        expect(adminApi.createMaintenance).toHaveBeenLastCalledWith({ type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: 0, announcement: '' });
+        await send(panel, { command: 'createMaintenance', ...base, endTime: '2026-12-28T09:00' });
+        expect(adminApi.createMaintenance).toHaveBeenCalledTimes(2);
+        await send(panel, { command: 'createMaintenance', ...base, apiRanges: [] });
+        expect(adminApi.createMaintenance).toHaveBeenCalledTimes(2);
+
+        await send(panel, { command: 'updateMaintenance', id: 47, ...base, apiRanges: ['admin_create'], scope: 2, announcement: 'updated' });
+        expect(adminApi.getMaintenance).toHaveBeenCalledWith(47);
+        expect(adminApi.updateMaintenance).toHaveBeenCalledWith(47, { type: 'api_maintenance', template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['admin_create'] }, scope: 2, announcement: 'updated' });
+        await send(panel, { command: 'toggleMaintenance', id: 47 });
+        expect(adminApi.getMaintenance).toHaveBeenCalledTimes(2);
+        expect(adminApi.updateMaintenance).toHaveBeenLastCalledWith(47, { enabled: false });
+        vi.mocked(adminApi.getMaintenance).mockResolvedValueOnce({ ...rule, enabled: false });
+        await send(panel, { command: 'updateMaintenance', id: 47, ...base, announcement: '' });
+        expect(adminApi.updateMaintenance).toHaveBeenLastCalledWith(47, { type: 'api_maintenance', template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: 0, announcement: '' });
+        await send(panel, { command: 'deleteMaintenance', id: 47 });
+        expect(adminApi.deleteMaintenance).toHaveBeenCalledWith(47);
+    });
+
+    it('rejects unregistered maintenance types without sending API-template requests and preserves all registered fields', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const knownRule = {
+            id: 48,
+            type: 'api_maintenance',
+            enabled: true,
+            template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] },
+            scope: 1,
+            announcement: 'existing announcement',
+        };
+        const unknownRule = {
+            id: 49, type: 'future_rule', enabled: true, template: { opaque: 'do-not-overwrite' }, scope: 99, announcement: 'keep',
+        };
+        const malformedAnnouncementRule = { ...knownRule, id: 50, announcement: 42 };
+        const adminApi = createAdminApi();
+        adminApi.listMaintenance = vi.fn(async () => [knownRule, unknownRule, malformedAnnouncementRule] as never);
+        adminApi.getMaintenance = vi.fn(async id => (id === 49 ? unknownRule : id === 50 ? malformedAnnouncementRule : knownRule) as never);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'createMaintenance', type: 'future_rule', enabled: true, startTime: '2026-12-28T10:00', endTime: '2026-12-28T11:00', apiRanges: ['user_create'], scope: 0, announcement: 'keep' });
+        await send(panel, { command: 'updateMaintenance', id: 49, type: 'api_maintenance', enabled: true, startTime: '2026-12-28T10:00', endTime: '2026-12-28T11:00', apiRanges: ['admin_create'], scope: 0, announcement: 'replacement' });
+        await send(panel, { command: 'toggleMaintenance', id: 49 });
+        await send(panel, { command: 'updateMaintenance', id: 50, type: 'api_maintenance', enabled: true, startTime: '2026-12-28T10:00', endTime: '2026-12-28T11:00', apiRanges: ['admin_create'], scope: 0, announcement: '' });
+        await send(panel, { command: 'toggleMaintenance', id: 50 });
+
+        expect(adminApi.createMaintenance).not.toHaveBeenCalled();
+        expect(adminApi.updateMaintenance).not.toHaveBeenCalled();
+        await send(panel, {
+            command: 'createMaintenance', type: 'api_maintenance', enabled: false,
+            startTime: '2026-12-28T10:00', endTime: '2026-12-28T11:00', apiRanges: ['admin_create', 'user_create', 'admin_create'],
+            scope: '2', announcement: 'complete announcement',
+        });
+        expect(adminApi.createMaintenance).toHaveBeenCalledWith({
+            type: 'api_maintenance', enabled: false,
+            template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['admin_create', 'user_create'] },
+            scope: 2, announcement: 'complete announcement',
+        });
+        await send(panel, { command: 'createMaintenance', type: 'api_maintenance', enabled: true, startTime: '2026-12-28T10:00', endTime: '2026-12-28T11:00', apiRanges: ['user_create'], scope: 0, announcement: { invalid: true } });
+        expect(adminApi.createMaintenance).toHaveBeenCalledOnce();
+    });
+
+    it('completes a maintenance create request using the save button action after failure', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.listMaintenance = vi.fn(async () => []);
+        adminApi.createMaintenance = vi.fn().mockRejectedValue(new Error('temporary failure'));
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+        const requestId = 'maintenance-create-1';
+
+        await adminPanel.open();
+        await send(panel, { command: 'ready' });
+        await send(panel, { command: 'selectTab', tab: 'maintenance' });
+        await vi.waitFor(() => expect(getMaintenanceState(adminPanel)?.status).toBe('ready'));
+        await send(panel, {
+            command: 'createMaintenance',
+            requestId,
+            type: 'api_maintenance',
+            enabled: true,
+            startTime: '2026-12-28T10:00',
+            endTime: '2026-12-28T11:00',
+            apiRanges: ['user_create'],
+            scope: 0,
+            announcement: '',
+        });
+
+        expect(panel.webview.postMessage).toHaveBeenCalledWith({
+            command: 'operationComplete',
+            action: 'saveMaintenance',
+            requestId,
+        });
+    });
+
+    it('keeps maintenance errors local and routes administrator maintenance responses to information notifications', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.listMaintenance = vi.fn().mockRejectedValue(new RestClientError('http', 'CL_MAINTENANCE', '短暂维护', 512));
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        const initialMarkup = panel.webview.html;
+        await send(panel, { command: 'ready' });
+        await send(panel, { command: 'selectTab', tab: 'maintenance' });
+        await vi.waitFor(() => expect(getMaintenanceState(adminPanel)?.status).toBe('error'));
+        const updateHtml = getLatestAdminUpdateHtml(panel);
+        expect(updateHtml).toContain('维护规则暂时无法加载');
+        expect(updateHtml).toContain('data-action="retryMaintenance"');
+        expect(panel.webview.html).toContain('data-tab="adminUsers"');
+        expect(initialMarkup).toContain('管理员页面</h1>');
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('TestAgent 云端沙箱 公告：短暂维护');
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
+    it('queues a post-write maintenance reload when an earlier list request is still pending', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        let finishInitialList!: (rules: Awaited<ReturnType<AdminRestApi['listMaintenance']>>) => void;
+        const initialList = new Promise<Awaited<ReturnType<AdminRestApi['listMaintenance']>>>(resolve => { finishInitialList = resolve; });
+        const createdRule = { id: 89, type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: 0, announcement: '' };
+        let listCalls = 0;
+        adminApi.listMaintenance = vi.fn(() => ++listCalls === 1 ? initialList : Promise.resolve([createdRule]));
+        adminApi.createMaintenance = vi.fn(async () => createdRule);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'ready' });
+        await send(panel, { command: 'selectTab', tab: 'maintenance' });
+        await vi.waitFor(() => expect(adminApi.listMaintenance).toHaveBeenCalledOnce());
+        await send(panel, { command: 'createMaintenance', type: 'api_maintenance', enabled: true, startTime: '2026-12-28T10:00', endTime: '2026-12-28T11:00', timezone: '+08:00', apiRanges: ['user_create'], scope: 0, announcement: '' });
+        await vi.waitFor(() => expect(adminApi.createMaintenance).toHaveBeenCalledOnce());
+
+        finishInitialList([]);
+        await vi.waitFor(() => expect(adminApi.listMaintenance).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(getMaintenanceState(adminPanel)?.rules).toEqual([createdRule]));
+    });
+
+    it('keeps the maintenance view unchanged during refresh and skips updates for identical empty rules', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        let finishRefresh!: (rules: Awaited<ReturnType<AdminRestApi['listMaintenance']>>) => void;
+        const refreshResult = new Promise<Awaited<ReturnType<AdminRestApi['listMaintenance']>>>(resolve => { finishRefresh = resolve; });
+        adminApi.listMaintenance = vi.fn()
+            .mockResolvedValueOnce([])
+            .mockReturnValueOnce(refreshResult);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'ready' });
+        await send(panel, { command: 'selectTab', tab: 'maintenance' });
+        await vi.waitFor(() => expect(getMaintenanceState(adminPanel)?.status).toBe('ready'));
+        const updatesBeforeRefresh = vi.mocked(panel.webview.postMessage).mock.calls.length;
+
+        const refresh = send(panel, { command: 'retryMaintenance' });
+        await vi.waitFor(() => expect(adminApi.listMaintenance).toHaveBeenCalledTimes(2));
+        expect(getMaintenanceState(adminPanel)).toEqual({ status: 'ready', rules: [] });
+        expect(vi.mocked(panel.webview.postMessage)).toHaveBeenCalledTimes(updatesBeforeRefresh);
+
+        finishRefresh([]);
+        await refresh;
+        expect(getMaintenanceState(adminPanel)).toEqual({ status: 'ready', rules: [] });
+        expect(vi.mocked(panel.webview.postMessage)).toHaveBeenCalledTimes(updatesBeforeRefresh);
+    });
+
+    it('retains loaded maintenance rules and UI when a manual refresh fails', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const rule = { id: 91, type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: 0, announcement: 'planned' };
+        const adminApi = createAdminApi();
+        adminApi.listMaintenance = vi.fn()
+            .mockResolvedValue([rule])
+            .mockResolvedValueOnce([rule])
+            .mockRejectedValueOnce(new Error('temporary failure'));
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'ready' });
+        await send(panel, { command: 'selectTab', tab: 'maintenance' });
+        await vi.waitFor(() => expect(getMaintenanceState(adminPanel)?.status).toBe('ready'));
+        const updatesBeforeRefresh = vi.mocked(panel.webview.postMessage).mock.calls.length;
+
+        await send(panel, { command: 'retryMaintenance' });
+
+        expect(getMaintenanceState(adminPanel)).toEqual({ status: 'ready', rules: [rule], error: 'temporary failure' });
+        expect(vi.mocked(panel.webview.postMessage)).toHaveBeenCalledTimes(updatesBeforeRefresh + 1);
+        expect(getLatestAdminUpdateHtml(panel)).toContain('temporary failure');
+        await send(panel, { command: 'retryMaintenance' });
+        expect(getMaintenanceState(adminPanel)).toEqual({ status: 'ready', rules: [rule] });
+    });
+
+    it('shows an administrator announcement when refreshing already loaded maintenance rules', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.listMaintenance = vi.fn()
+            .mockResolvedValueOnce([])
+            .mockRejectedValueOnce(new RestClientError('http', 'CL_MAINTENANCE', '维护公告', 512));
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'ready' });
+        await send(panel, { command: 'selectTab', tab: 'maintenance' });
+        await vi.waitFor(() => expect(getMaintenanceState(adminPanel)?.status).toBe('ready'));
+        await send(panel, { command: 'retryMaintenance' });
+
+        expect(getMaintenanceState(adminPanel)).toEqual({ status: 'ready', rules: [] });
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('TestAgent 云端沙箱 公告：维护公告');
+    });
+
+    it('shows a recoverable error for a malformed maintenance list response', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.listMaintenance = vi.fn(async () => null) as unknown as AdminRestApi['listMaintenance'];
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'ready' });
+        await send(panel, { command: 'selectTab', tab: 'maintenance' });
+
+        await vi.waitFor(() => expect(getMaintenanceState(adminPanel)).toEqual({
+            status: 'error', rules: [], error: '维护规则列表响应格式无效',
+        }));
+        expect(getLatestAdminUpdateHtml(panel)).toContain('维护规则列表响应格式无效');
     });
 
     it('submits explicit resource limits and falls back to maximums for blank defaults', async () => {
@@ -3867,6 +4200,11 @@ function createAdminApi(): AdminRestApi {
             filebrowser_username: null,
             filebrowser_password: null,
         })),
+        listMaintenance: vi.fn(async () => []),
+        createMaintenance: vi.fn(async request => ({ id: 1, ...request, announcement: request.announcement ?? '' })),
+        getMaintenance: vi.fn(async id => ({ id, type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: 0, announcement: '' })),
+        updateMaintenance: vi.fn(async (id, request) => ({ id, type: 'api_maintenance', enabled: request.enabled ?? true, template: request.template ?? { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: request.scope ?? 0, announcement: request.announcement ?? '' })),
+        deleteMaintenance: vi.fn(async () => undefined),
     };
 }
 
@@ -3879,6 +4217,18 @@ function createDefaultImages(testagentCloud: string | null, autotestCloud: strin
 
 function getDataPivotState(panel: AdminPanel): AdminPanelState['dataPivot'] {
     return (panel as unknown as { state: AdminPanelState }).state.dataPivot;
+}
+
+function getMaintenanceState(panel: AdminPanel): AdminPanelState['maintenance'] {
+    return (panel as unknown as { state: AdminPanelState }).state.maintenance;
+}
+
+function getLatestAdminUpdateHtml(panel: ReturnType<typeof createWebviewPanel>): string {
+    const calls = panel.webview.postMessage.mock.calls as unknown as Array<[unknown]>;
+    const updates = calls
+        .map(([message]) => message as { command?: string; html?: string })
+        .filter(message => message.command === 'adminUpdate' && typeof message.html === 'string');
+    return updates.at(-1)?.html ?? '';
 }
 
 function sampleContainer() {

@@ -15,6 +15,8 @@ import {
     UploadImageFileInput,
     VolumeStatusResponse,
     HistoryRecordResponse,
+    MaintenanceCreateRequest,
+    MaintenanceResponse,
     WhitelistUserCreateRequest,
     WhitelistUserLimitRequest,
 } from './api/models';
@@ -45,6 +47,8 @@ import { renderAdminChromeContent, renderAdminContent, renderAdminPage, renderCo
 import { isValidContainerLimitResponse } from './adminWebview/resourceLimits';
 import { ADMIN_DEFAULT_IMAGE_GROUPS, containerTypeOf } from './adminWebview/containerTypes';
 import { showCopyableErrorMessage } from './copyableErrorMessage';
+import { showMaintenanceAnnouncement } from './maintenanceNotifications';
+import { MAINTENANCE_TYPES, type KnownMaintenanceType } from './maintenanceTypes';
 import { isContainerCreationCancelled, showContainerCreationCancelled } from './containerCreationNotifications';
 import type { AdminDataPivotState, AdminDefaultImage, AdminPanelState, AdminTab, AdminVolumeState } from './adminWebview/types';
 import {
@@ -78,6 +82,27 @@ type AdminData = Pick<AdminPanelState, 'images' | 'defaultImages' | 'containers'
 type FileBrowserBridgeFactory = Pick<FileBrowserBridge, 'createSession' | 'dispose'>;
 type AdminContainerConfig = Pick<ContainerConfig, 'read' | 'list' | 'upsertContainer' | 'write'>;
 type ContainerConnectHandler = (host: string, giteeRepository?: string) => void | boolean | Promise<void | boolean>;
+
+interface MaintenanceHostHandler {
+    createRequest(message: Record<string, unknown>): MaintenanceCreateRequest;
+    isEditable(rule: MaintenanceResponse): boolean;
+}
+
+const MAINTENANCE_HOST_HANDLERS = {
+    api_maintenance: {
+        createRequest: toApiMaintenanceRequest,
+        isEditable: (rule: MaintenanceResponse) => typeof rule.enabled === 'boolean'
+            && typeof rule.announcement === 'string'
+            && isApiMaintenanceTemplate(rule.template)
+            && isMaintenanceScope(rule.scope),
+    },
+} satisfies Record<KnownMaintenanceType, MaintenanceHostHandler>;
+
+function getMaintenanceHostHandler(type: unknown): MaintenanceHostHandler | undefined {
+    return typeof type === 'string' && MAINTENANCE_TYPES.some(item => item.type === type)
+        ? MAINTENANCE_HOST_HANDLERS[type as KnownMaintenanceType]
+        : undefined;
+}
 
 export interface AdminPanelOptions {
     userIdProvider?: UserIdSource;
@@ -139,6 +164,9 @@ export class AdminPanel implements vscode.Disposable {
     private historyRequestGeneration = 0;
     private historyCalculationGeneration = 0;
     private historyRequestInFlight = false;
+    private maintenanceRequestGeneration = 0;
+    private maintenanceRequestInFlight = false;
+    private maintenanceRefreshRequested = false;
     private disposed = false;
     private state: AdminPanelState = createInitialState();
 
@@ -241,6 +269,9 @@ export class AdminPanel implements vscode.Disposable {
         this.historyRequestGeneration++;
         this.historyCalculationGeneration++;
         this.historyRequestInFlight = false;
+        this.maintenanceRequestGeneration++;
+        this.maintenanceRequestInFlight = false;
+        this.maintenanceRefreshRequested = false;
         this.disposeVolumeSession();
         this.fileBrowserBridge.dispose();
         this.disposePanelResources();
@@ -323,6 +354,11 @@ export class AdminPanel implements vscode.Disposable {
                     } finally {
                         this.completeOperation(panel, generation, message.command, requestId);
                     }
+                }
+                return;
+            case 'retryMaintenance':
+                if (this.state.status === 'ready' && this.state.activeTab === 'maintenance') {
+                    await this.loadMaintenance(panel, generation, undefined, true);
                 }
                 return;
             case 'retryVolume':
@@ -459,7 +495,11 @@ export class AdminPanel implements vscode.Disposable {
                 details => { operationDetails = details; },
             );
             if (changed) {
-                await this.refresh(panel, generation, false, true);
+                if (this.state.activeTab === 'maintenance') {
+                    await this.loadMaintenance(panel, generation, adminApi, true);
+                } else {
+                    await this.refresh(panel, generation, false, true);
+                }
             }
         } catch (error) {
             if (this.isActive(panel, generation)) {
@@ -472,7 +512,9 @@ export class AdminPanel implements vscode.Disposable {
                 this.completeOperation(
                     panel,
                     generation,
-                    message.command,
+                    message.command === 'createMaintenance' || message.command === 'updateMaintenance'
+                        ? 'saveMaintenance'
+                        : message.command,
                     requestId,
                     message.command === 'openContainerVolume' ? operationSucceeded : undefined,
                     operationDetails,
@@ -603,6 +645,9 @@ export class AdminPanel implements vscode.Disposable {
                     await this.loadDataPivot(panel, generation, this.state.dataPivot?.selection, adminApi, true);
                 } else if (refreshDataPivot && this.state.activeTab === 'dataPivot' && this.state.dataPivot?.status === 'loading' && this.isActive(panel, generation)) {
                     void this.loadDataPivot(panel, generation, this.state.dataPivot.selection, adminApi);
+                }
+                if (this.state.activeTab === 'maintenance' && this.isActive(panel, generation)) {
+                    await this.loadMaintenance(panel, generation, adminApi, true);
                 }
             } catch (error) {
                 logAdminError(this.logger, '管理员面板数据刷新失败', error, { error });
@@ -866,6 +911,52 @@ export class AdminPanel implements vscode.Disposable {
             case 'deleteAdminUser':
                 await adminApi.deleteAdminUser({ user_id: requireText(message.userId, '用户 ID 不能为空') });
                 return true;
+            case 'createMaintenance': {
+                const handler = getMaintenanceHostHandler(message.type);
+                if (!handler) {
+                    throw new AdminPanelInputValidationError('不支持编辑该维护类型');
+                }
+                const request = handler.createRequest(message);
+                await adminApi.createMaintenance(request);
+                return true;
+            }
+            case 'updateMaintenance': {
+                const id = requireMaintenanceId(message.id);
+                const current = await adminApi.getMaintenance(id);
+                const handler = current && getMaintenanceHostHandler(current.type);
+                if (!current || !handler?.isEditable(current)) {
+                    throw new AdminPanelInputValidationError('该维护规则无法安全编辑，请刷新后重试');
+                }
+                const requestHandler = getMaintenanceHostHandler(message.type);
+                if (!requestHandler || message.type !== current.type) {
+                    throw new AdminPanelInputValidationError('不支持编辑该维护类型');
+                }
+                const { type, template, scope, announcement } = requestHandler.createRequest(message);
+                await adminApi.updateMaintenance(id, { type, template, scope, announcement });
+                return true;
+            }
+            case 'toggleMaintenance': {
+                const id = requireMaintenanceId(message.id);
+                const current = await adminApi.getMaintenance(id);
+                const handler = current && getMaintenanceHostHandler(current.type);
+                if (!current || !handler?.isEditable(current)) {
+                    throw new AdminPanelInputValidationError('该维护规则无法安全修改，请刷新后重试');
+                }
+                await adminApi.updateMaintenance(id, { enabled: !current.enabled });
+                return true;
+            }
+            case 'deleteMaintenance': {
+                const id = requireMaintenanceId(message.id);
+                if (!this.state.maintenance?.rules.some(rule => rule.id === id)) {
+                    throw new AdminPanelInputValidationError('未找到该维护规则，请刷新后重试');
+                }
+                const confirmed = await confirmAction('确定要删除该维护规则吗？此操作不可撤销。', '删除');
+                if (!confirmed || !this.isActive(panel, generation)) {
+                    return false;
+                }
+                await adminApi.deleteMaintenance(id);
+                return true;
+            }
             default:
                 return false;
         }
@@ -1238,6 +1329,85 @@ export class AdminPanel implements vscode.Disposable {
         }
         if (value === 'dataPivot' && previousTab !== 'dataPivot' && !invalidDataPivotSelection) {
             void this.loadDataPivot(panel, generation, this.state.dataPivot?.selection, checkedAdminApi);
+        }
+        if (value === 'maintenance' && previousTab !== 'maintenance') {
+            void this.loadMaintenance(panel, generation, checkedAdminApi);
+        }
+    }
+
+    private async loadMaintenance(
+        panel: vscode.WebviewPanel,
+        generation: number,
+        checkedAdminApi?: AdminRestApi,
+        retry = false,
+    ): Promise<void> {
+        if (!this.isActive(panel, generation) || this.state.status !== 'ready' || this.state.activeTab !== 'maintenance') {
+            return;
+        }
+        if (this.maintenanceRequestInFlight) {
+            if (retry) {
+                this.maintenanceRefreshRequested = true;
+            }
+            return;
+        }
+        if (this.state.maintenance?.status === 'ready' && !retry) {
+            return;
+        }
+        const requestGeneration = ++this.maintenanceRequestGeneration;
+        this.maintenanceRequestInFlight = true;
+        const current = this.state.maintenance;
+        const hasLoadedRules = current?.status === 'ready';
+        let shouldPostUpdate = false;
+        if (!hasLoadedRules && current?.status !== 'loading') {
+            this.state.maintenance = { status: 'loading', rules: current?.rules ?? [] };
+            shouldPostUpdate = true;
+            this.postAdminUpdate(panel, generation);
+        }
+        try {
+            const adminApi = checkedAdminApi ?? await this.authorize(panel, generation, false);
+            if (!adminApi) {
+                throw new AdminAccessDeniedError('管理员访问校验失败，无法读取维护规则');
+            }
+            const rules = await adminApi.listMaintenance();
+            if (!this.isActive(panel, generation) || requestGeneration !== this.maintenanceRequestGeneration) {
+                return;
+            }
+            if (!Array.isArray(rules)) {
+                throw new Error('维护规则列表响应格式无效');
+            }
+            if (!hasLoadedRules || current?.error || JSON.stringify(current?.rules) !== JSON.stringify(rules)) {
+                this.state.maintenance = { status: 'ready', rules };
+                shouldPostUpdate = true;
+            }
+        } catch (error) {
+            if (this.isActive(panel, generation) && requestGeneration === this.maintenanceRequestGeneration) {
+                const isAnnouncement = showMaintenanceAnnouncement(error, { modal: false });
+                if (isAnnouncement && hasLoadedRules) {
+                    return;
+                }
+                const message = getErrorMessage(error);
+                if (!hasLoadedRules || current?.error !== message) {
+                    this.state.maintenance = {
+                        status: hasLoadedRules ? 'ready' : 'error',
+                        rules: current?.rules ?? [],
+                        error: message,
+                    };
+                    shouldPostUpdate = true;
+                }
+            }
+        } finally {
+            if (requestGeneration === this.maintenanceRequestGeneration) {
+                this.maintenanceRequestInFlight = false;
+            }
+            if (this.isActive(panel, generation) && this.state.activeTab === 'maintenance') {
+                if (shouldPostUpdate) {
+                    this.postAdminUpdate(panel, generation);
+                }
+                if (requestGeneration === this.maintenanceRequestGeneration && this.maintenanceRefreshRequested) {
+                    this.maintenanceRefreshRequested = false;
+                    void this.loadMaintenance(panel, generation, checkedAdminApi, true);
+                }
+            }
         }
     }
 
@@ -1938,6 +2108,10 @@ const ADMIN_ACTIONS = new Set([
     'deleteWhitelistUser',
     'addAdminUser',
     'deleteAdminUser',
+    'createMaintenance',
+    'updateMaintenance',
+    'toggleMaintenance',
+    'deleteMaintenance',
 ]);
 
 class AdminAccessDeniedError extends Error {
@@ -1957,6 +2131,7 @@ function createInitialState(): AdminPanelState {
         adminUsers: [],
         volume: { status: 'idle' },
         dataPivot: createInitialDataPivotState(),
+        maintenance: { status: 'idle', rules: [] },
     };
 }
 
@@ -2269,6 +2444,113 @@ function toWhitelistUserCreateRequest(message: Record<string, unknown>): Whiteli
     };
 }
 
+function isApiMaintenanceTemplate(value: Record<string, unknown>): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return false;
+    }
+    const keys = Object.keys(value).sort();
+    return keys.length === 3 && keys[0] === 'api_ranges' && keys[1] === 'end_at' && keys[2] === 'start_at'
+        && typeof value.start_at === 'string' && typeof value.end_at === 'string'
+        && isKnownMaintenanceDateTime(value.start_at) && isKnownMaintenanceDateTime(value.end_at)
+        && Array.isArray(value.api_ranges) && value.api_ranges.every(item => item === 'user_create' || item === 'admin_create');
+}
+
+function isKnownMaintenanceDateTime(value: string): boolean {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00(?:\.0+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+        || !Number.isFinite(Date.parse(value))) {
+        return false;
+    }
+    const timezone = getMaintenanceTimezone(value);
+    if (!timezone) {
+        return false;
+    }
+    const timestamp = Date.parse(value);
+    const offset = timezone === '+00:00' ? 0 : (timezone.startsWith('-') ? -1 : 1)
+        * (Number(timezone.slice(1, 3)) * 60 + Number(timezone.slice(4, 6)));
+    return new Date(timestamp + offset * 60_000).toISOString().slice(0, 19) === value.slice(0, 19);
+}
+
+function getMaintenanceTimezone(value: string): string | undefined {
+    const timezone = value.endsWith('Z') ? '+00:00' : value.match(/[+-]\d{2}:\d{2}$/)?.[0];
+    if (!timezone) {
+        return undefined;
+    }
+    const hours = Number(timezone.slice(1, 3));
+    const minutes = Number(timezone.slice(4, 6));
+    return hours <= 14 && minutes <= 59 && (hours !== 14 || minutes === 0) ? timezone : undefined;
+}
+
+function toApiMaintenanceRequest(message: Record<string, unknown>): MaintenanceCreateRequest {
+    const type = requireText(message.type, '维护类型无效');
+    if (type !== 'api_maintenance') {
+        throw new AdminPanelInputValidationError('维护类型与宿主处理器不匹配');
+    }
+    const start = parseMaintenanceDateTime(message.startTime, '开始时间');
+    const end = parseMaintenanceDateTime(message.endTime, '结束时间');
+    if (Date.parse(end) <= Date.parse(start)) {
+        throw new AdminPanelInputValidationError('维护结束时间必须晚于开始时间');
+    }
+    if (!Array.isArray(message.apiRanges)) {
+        throw new AdminPanelInputValidationError('至少选择一个维护 API');
+    }
+    const apiRanges = [...new Set(message.apiRanges.map(value => requireOneOf(value, ['user_create', 'admin_create'] as const, '维护 API 无效')))];
+    if (!apiRanges.length) {
+        throw new AdminPanelInputValidationError('至少选择一个维护 API');
+    }
+    const scope = typeof message.scope === 'number'
+        ? message.scope
+        : typeof message.scope === 'string' && /^[012]$/.test(message.scope) ? Number(message.scope) : Number.NaN;
+    if (!Number.isInteger(scope) || ![0, 1, 2].includes(scope)) {
+        throw new AdminPanelInputValidationError('用户范围无效');
+    }
+    if (typeof message.enabled !== 'boolean') {
+        throw new AdminPanelInputValidationError('启用状态无效');
+    }
+    return {
+        type,
+        enabled: message.enabled,
+        template: { start_at: start, end_at: end, api_ranges: apiRanges },
+        scope,
+        announcement: message.announcement === undefined ? '' : requireAnnouncement(message.announcement),
+    };
+}
+
+function isMaintenanceScope(value: number): boolean {
+    return Number.isInteger(value) && [0, 1, 2].includes(value);
+}
+
+function requireAnnouncement(value: unknown): string {
+    if (typeof value !== 'string') {
+        throw new AdminPanelInputValidationError('公告内容格式无效');
+    }
+    return value;
+}
+
+function parseMaintenanceDateTime(value: unknown, label: string): string {
+    const text = requireText(value, `${label}不能为空`);
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(text)) {
+        throw new AdminPanelInputValidationError(`${label}格式无效`);
+    }
+    const iso = `${text}:00+08:00`;
+    const timestamp = Date.parse(iso);
+    if (!Number.isFinite(timestamp)) {
+        throw new AdminPanelInputValidationError(`${label}格式无效`);
+    }
+    const normalized = new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 16);
+    if (normalized !== text) {
+        throw new AdminPanelInputValidationError(`${label}格式无效`);
+    }
+    return iso;
+}
+
+function requireMaintenanceId(value: unknown): number {
+    const id = typeof value === 'number' ? value : Number(value);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new AdminPanelInputValidationError('维护规则标识无效');
+    }
+    return id;
+}
+
 function toWhitelistUserLimitRequest(message: Record<string, unknown>): WhitelistUserLimitRequest {
     return {
         user_id: requireText(message.userId, '用户 ID 不能为空'),
@@ -2473,7 +2755,8 @@ function isBlank(value: unknown): boolean {
 }
 
 function isAdminTab(value: unknown): value is AdminTab {
-    return value === 'images' || value === 'containers' || value === 'volume' || value === 'whitelist' || value === 'adminUsers' || value === 'dataPivot';
+    return value === 'images' || value === 'containers' || value === 'volume' || value === 'whitelist'
+        || value === 'adminUsers' || value === 'maintenance' || value === 'dataPivot';
 }
 
 function isValidDataPivotSelection(value: unknown): value is DataPivotSelection {
@@ -2504,6 +2787,9 @@ function getErrorMessage(error: unknown): string {
 class AdminPanelInputValidationError extends Error {}
 
 function showAdminErrorMessage(error: unknown): void {
+    if (showMaintenanceAnnouncement(error, { modal: false })) {
+        return;
+    }
     const message = getErrorMessage(error);
     if (error instanceof AdminPanelInputValidationError) {
         void vscode.window.showErrorMessage(message);

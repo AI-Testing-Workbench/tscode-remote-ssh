@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { ContainerInitializationError, formatContainerInitializationError } from './containerInitializationPoller';
 import { showCopyableErrorMessage } from './copyableErrorMessage';
+import { showMaintenanceAnnouncement } from './maintenanceNotifications';
 
 export function withContainerCreationProgress<T>(task: () => Promise<T>): Promise<T> {
     return Promise.resolve(vscode.window.withProgress({
@@ -25,6 +26,9 @@ export function showContainerCreationCancelled(): void {
 export function showContainerCreationError(error: unknown, copyable = true): void {
     if (isContainerCreationCancelled(error)) {
         showContainerCreationCancelled();
+        return;
+    }
+    if (showMaintenanceAnnouncement(error)) {
         return;
     }
     const message = formatContainerInitializationError(error);

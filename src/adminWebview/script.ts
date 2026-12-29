@@ -1,3 +1,35 @@
+import type { KnownMaintenanceType } from '../maintenanceTypes';
+
+const maintenanceClientHandlerSources = {
+    api_maintenance: String.raw`{
+        read: (form, values) => {
+            const panel = form.querySelector('[data-maintenance-type-fields="api_maintenance"]');
+            delete values.apiRanges;
+            values.apiRanges = Array.from(panel?.querySelectorAll('[data-field="apiRanges"]:checked') || [])
+                .filter(field => !field.disabled).map(field => field.value);
+            return values;
+        },
+        edit: (form, template) => {
+            const panel = form.querySelector('[data-maintenance-type-fields="api_maintenance"]');
+            panel.querySelector('[data-field="startTime"]').value = toMaintenanceBeijingInput(template.start_at);
+            panel.querySelector('[data-field="endTime"]').value = toMaintenanceBeijingInput(template.end_at);
+            const ranges = new Set(Array.isArray(template.api_ranges) ? template.api_ranges : []);
+            panel.querySelectorAll('[data-field="apiRanges"]').forEach(field => { field.checked = ranges.has(field.value); });
+            syncMaintenanceApiSelect(panel.querySelector('[data-multi-select]'));
+        },
+        reset: form => {
+            const panel = form.querySelector('[data-maintenance-type-fields="api_maintenance"]');
+            panel.querySelector('[data-field="startTime"]').value = '';
+            panel.querySelector('[data-field="endTime"]').value = '';
+            panel.querySelectorAll('[data-field="apiRanges"]').forEach(field => { field.checked = false; });
+            syncMaintenanceApiSelect(panel.querySelector('[data-multi-select]'));
+        },
+    }`,
+} satisfies Record<KnownMaintenanceType, string>;
+
+const maintenanceClientHandlers = Object.entries(maintenanceClientHandlerSources)
+    .map(([type, source]) => `    ${JSON.stringify(type)}: ${source},`).join('\n');
+
 export const ADMIN_WEBVIEW_SCRIPT = String.raw`
 /* global acquireVsCodeApi, document, window */
 const vscode = acquireVsCodeApi();
@@ -9,7 +41,7 @@ window.addEventListener('unhandledrejection', event => {
     console.error('管理员页面未处理的 Promise 错误', event.reason);
 });
 
-const tabKind = tab => tab === 'images' ? 'images' : tab === 'containers' ? 'containers' : tab === 'volume' ? 'volume' : tab === 'whitelist' ? 'whitelist' : tab === 'dataPivot' ? 'dataPivot' : 'adminUsers';
+const tabKind = tab => tab === 'images' ? 'images' : tab === 'containers' ? 'containers' : tab === 'volume' ? 'volume' : tab === 'whitelist' ? 'whitelist' : tab === 'maintenance' ? 'maintenance' : tab === 'dataPivot' ? 'dataPivot' : 'adminUsers';
 const copyFieldLabels = { serviceId: '服务 ID', image: '镜像名', containerId: '容器 ID' };
 
 const getSavedState = () => {
@@ -115,6 +147,7 @@ const getFocusStateKey = element => {
         const action = element.getAttribute('data-action') || '';
         const identity = [
             element.getAttribute('data-service-id'),
+            element.getAttribute('data-id'),
             element.getAttribute('data-container-action'),
             element.getAttribute('data-full-name'),
             element.getAttribute('data-user-id'),
@@ -446,7 +479,13 @@ const restoreListState = () => {
     if (searchInput && typeof saved.search === 'string') searchInput.value = saved.search;
     if (sortSelect && typeof saved.sortKey === 'string' && Array.from(sortSelect.options).some(option => option.value === saved.sortKey)) sortSelect.value = saved.sortKey;
     if (statusSelect && typeof saved.statusFilter === 'string' && Array.from(statusSelect.options).some(option => option.value === saved.statusFilter)) statusSelect.value = saved.statusFilter;
-    if (typeFilterSelect && typeof saved.typeFilter === 'string' && Array.from(typeFilterSelect.options).some(option => option.value === saved.typeFilter)) typeFilterSelect.value = saved.typeFilter;
+    if (typeFilterSelect && typeof saved.typeFilter === 'string') {
+        const options = Array.from(typeFilterSelect.options);
+        const storedType = saved.typeFilter;
+        const migratedType = kind === 'maintenance' && storedType !== 'all' ? 'type:' + storedType : storedType;
+        if (options.some(option => option.value === storedType)) typeFilterSelect.value = storedType;
+        else if (options.some(option => option.value === migratedType)) typeFilterSelect.value = migratedType;
+    }
     if (pageSizeSelect && typeof saved.pageSize === 'string' && Array.from(pageSizeSelect.options).some(option => option.value === saved.pageSize)) pageSizeSelect.value = saved.pageSize;
     const defaultDirection = controls.getAttribute('data-default-sort-direction') === 'desc' ? 'desc' : 'asc';
     const sortDirection = saved.sortDirection === 'asc' || saved.sortDirection === 'desc'
@@ -488,6 +527,7 @@ const getNodeKey = node => {
     if (action) {
         return 'action:' + action + ':' + [
             node.getAttribute('data-service-id'),
+            node.getAttribute('data-id'),
             node.getAttribute('data-container-action'),
             node.getAttribute('data-full-name'),
             node.getAttribute('data-user-id'),
@@ -642,6 +682,43 @@ const restorePageState = state => {
     if (typeof window.scrollTo === 'function') window.scrollTo(state.scrollLeft, state.scrollTop);
 };
 
+const syncMaintenanceFormMode = () => {
+    const form = document.querySelector('[data-form="maintenanceRule"]');
+    if (!form) return;
+    const editing = Boolean(form.querySelector('[data-field="id"]')?.value);
+    const title = document.querySelector('[data-maintenance-form-title]');
+    const submit = form.querySelector('[data-action="saveMaintenance"]');
+    const cancel = form.querySelector('[data-action="cancelMaintenanceEdit"]');
+    const type = form.querySelector('[data-field="type"]');
+    if (type) {
+        type.disabled = editing;
+        const trigger = type.closest('[data-custom-select]')?.querySelector('[data-select-trigger]');
+        if (trigger) trigger.disabled = editing;
+    }
+    syncMaintenanceTypeFields(form);
+    if (title) title.textContent = editing ? '编辑维护规则' : '创建维护规则';
+    if (submit) submit.textContent = editing ? '保存修改' : '创建规则';
+    if (cancel) cancel.hidden = !editing;
+};
+
+const maintenanceTypeHandlers = {
+${maintenanceClientHandlers}
+};
+
+const getMaintenanceTypeHandler = type => Object.prototype.hasOwnProperty.call(maintenanceTypeHandlers, type)
+    ? maintenanceTypeHandlers[type]
+    : undefined;
+
+const syncMaintenanceTypeFields = form => {
+    if (!form) return;
+    const selectedType = form.querySelector('[data-field="type"]')?.value;
+    form.querySelectorAll('[data-maintenance-type-fields]').forEach(container => {
+        const active = container.getAttribute('data-maintenance-type-fields') === selectedType;
+        container.hidden = !active;
+        container.querySelectorAll('[data-field]').forEach(field => { field.disabled = !active; });
+    });
+};
+
 const parseAdminContent = html => {
     if (typeof html !== 'string' || !html.trim()) return undefined;
     const template = document.createElement('template');
@@ -656,6 +733,7 @@ const applyAdminUpdate = html => {
     const pageState = capturePageState();
     morphNode(currentRoot, nextRoot);
     restoreFormState();
+    syncMaintenanceFormMode();
     restoreCollapsibleState();
     updateGiteeMode();
     updateAutomationTaskFields();
@@ -718,18 +796,37 @@ const setupVolumeFrame = () => {
 const readForm = root => {
     const values = {};
     if (!root) return values;
+    const maintenanceForm = root.matches?.('[data-form="maintenanceRule"]');
+    const selectedMaintenanceType = maintenanceForm ? root.querySelector('[data-field="type"]')?.value : undefined;
+    const activeMaintenancePanel = maintenanceForm
+        ? Array.from(root.querySelectorAll('[data-maintenance-type-fields]'))
+            .find(panel => panel.getAttribute('data-maintenance-type-fields') === selectedMaintenanceType)
+        : null;
     root.querySelectorAll('[data-field]').forEach(field => {
         const name = field.getAttribute('data-field');
         if (!name) return;
-        if (field.disabled) return;
+        const maintenancePanel = maintenanceForm ? field.closest('[data-maintenance-type-fields]') : null;
+        if (maintenancePanel && maintenancePanel !== activeMaintenancePanel) return;
+        if (field.disabled && !(maintenanceForm && name === 'type' && !maintenancePanel)) return;
         if (field.type === 'radio' && !field.checked) return;
-        values[name] = field.type === 'checkbox' ? field.checked : field.value;
+        values[name] = field.type === 'checkbox' ? field.checked : name === 'enabled' ? field.value === 'true' : field.value;
     });
     if (root.matches?.('[data-form="createContainer"]')) {
         const saved = getSavedState();
         values.imageOverride = saved.editedFields?.['create.image'] === true;
     }
+    if (maintenanceForm) {
+        if (typeof values.scope === 'string') values.scope = Number(values.scope);
+        const handler = getMaintenanceTypeHandler(selectedMaintenanceType);
+        if (handler) return handler.read(root, values);
+    }
     return values;
+};
+
+const toMaintenanceBeijingInput = value => {
+    if (typeof value !== 'string') return '';
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) ? new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 16) : '';
 };
 
 const readButtonData = button => {
@@ -738,6 +835,7 @@ const readButtonData = button => {
     if (button.dataset.containerAction) values.action = button.dataset.containerAction;
     if (button.dataset.fullName) values.fullName = button.dataset.fullName;
     if (button.dataset.userId) values.userId = button.dataset.userId;
+    if (button.dataset.id) values.id = Number(button.dataset.id);
     if (button.dataset.type) values.type = button.dataset.type;
     if (button.dataset.tab) values.tab = button.dataset.tab;
     if (button.dataset.copyField) values.copyField = button.dataset.copyField;
@@ -885,7 +983,7 @@ const compareRows = (left, right, sortKey, direction) => {
     const leftValue = left.getAttribute('data-sort-' + sortKey) || '';
     const rightValue = right.getAttribute('data-sort-' + sortKey) || '';
     let result;
-    if (sortKey === 'size') {
+    if (sortKey === 'size' || sortKey === 'id') {
         result = Number(leftValue) - Number(rightValue);
     } else {
         result = leftValue.localeCompare(rightValue, undefined, { numeric: true, sensitivity: 'base' });
@@ -941,6 +1039,20 @@ const syncCustomSelect = select => {
 
 const syncCustomSelects = () => {
     document.querySelectorAll('[data-custom-select] select').forEach(syncCustomSelect);
+    document.querySelectorAll('[data-multi-select]').forEach(syncMaintenanceApiSelect);
+};
+
+const syncMaintenanceApiSelect = wrapper => {
+    const fields = Array.from(wrapper.querySelectorAll('[data-field="apiRanges"]'));
+    const selected = fields.filter(field => field.checked);
+    const label = wrapper.querySelector('[data-select-label]');
+    const options = Array.from(wrapper.querySelectorAll('[data-multi-select-option]'));
+    options.forEach(option => {
+        const checked = selected.some(field => field.value === option.getAttribute('data-select-value'));
+        option.setAttribute('aria-checked', checked ? 'true' : 'false');
+        option.classList.toggle('selected', checked);
+    });
+    if (label) label.textContent = selected.map(field => options.find(option => option.getAttribute('data-select-value') === field.value)?.textContent?.trim()).filter(Boolean).join('、') || '请选择待维护的 API';
 };
 
 const filterSelectOptions = wrapper => {
@@ -1269,7 +1381,17 @@ document.addEventListener('click', event => {
     if (option) {
         if (option.disabled) return;
         const wrapper = option.closest('[data-custom-select]');
+        if (wrapper?.matches('[data-multi-select]')) {
+            const field = Array.from(wrapper.querySelectorAll('[data-field="apiRanges"]')).find(candidate => candidate.value === option.getAttribute('data-select-value'));
+            if (field) {
+                field.checked = !field.checked;
+                field.dispatchEvent(new Event('change', { bubbles: true }));
+                syncMaintenanceApiSelect(wrapper);
+            }
+            return;
+        }
         const select = wrapper?.querySelector('select');
+        if (select?.disabled) return;
         if (select) {
             select.value = option.getAttribute('data-select-value') || '';
             select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1281,6 +1403,7 @@ document.addEventListener('click', event => {
     const trigger = target && target.closest ? target.closest('[data-select-trigger]') : null;
     if (trigger) {
         const wrapper = trigger.closest('[data-custom-select]');
+        if (trigger.disabled || wrapper?.querySelector('select')?.disabled) return;
         const open = !wrapper?.classList.contains('open');
         closeCustomSelects(open ? wrapper : null);
         if (wrapper && open) {
@@ -1340,6 +1463,62 @@ document.addEventListener('click', event => {
         return;
     }
 
+    if (action === 'editMaintenance') {
+        const form = document.querySelector('[data-form="maintenanceRule"]');
+        if (!form) return;
+        let template;
+        try {
+            template = JSON.parse(button.getAttribute('data-maintenance-template') || '{}');
+        } catch {
+            return;
+        }
+        const maintenanceType = button.getAttribute('data-maintenance-type') || '';
+        const handler = getMaintenanceTypeHandler(maintenanceType);
+        if (!handler) return;
+        form.querySelector('[data-field="id"]').value = button.getAttribute('data-id') || '';
+        form.querySelector('[data-field="type"]').value = maintenanceType;
+        syncMaintenanceFormMode();
+        handler.edit(form, template);
+        form.querySelector('[data-field="scope"]').value = button.getAttribute('data-maintenance-scope') || '0';
+        form.querySelector('[data-field="enabled"]').value = button.getAttribute('data-maintenance-enabled') === 'true' ? 'true' : 'false';
+        syncCustomSelect(form.querySelector('[data-field="scope"]'));
+        form.querySelector('[data-field="announcement"]').value = button.getAttribute('data-maintenance-announcement') || '';
+        const title = document.querySelector('[data-maintenance-form-title]');
+        const submit = form.querySelector('[data-action="saveMaintenance"]');
+        const cancel = form.querySelector('[data-action="cancelMaintenanceEdit"]');
+        if (title) title.textContent = '编辑维护规则';
+        if (submit) submit.textContent = '保存修改';
+        if (cancel) cancel.hidden = false;
+        form.closest('details').open = true;
+        saveFormState();
+        saveCollapsibleState();
+        form.querySelector('[data-maintenance-type-fields="' + maintenanceType + '"] [data-field]')?.focus();
+        return;
+    }
+    if (action === 'cancelMaintenanceEdit') {
+        const form = document.querySelector('[data-form="maintenanceRule"]');
+        if (!form) return;
+        const previousType = form.querySelector('[data-field="type"]').value;
+        getMaintenanceTypeHandler(previousType)?.reset(form);
+        form.querySelector('[data-field="id"]').value = '';
+        syncMaintenanceFormMode();
+        const typeField = form.querySelector('[data-field="type"]');
+        typeField.value = typeField.options?.[0]?.value || typeField.value;
+        typeField.dispatchEvent(new Event('change', { bubbles: true }));
+        getMaintenanceTypeHandler(typeField.value)?.reset(form);
+        form.querySelector('[data-field="scope"]').value = '0';
+        form.querySelector('[data-field="enabled"]').value = 'true';
+        syncCustomSelect(form.querySelector('[data-field="scope"]'));
+        form.querySelector('[data-field="announcement"]').value = '';
+        const title = document.querySelector('[data-maintenance-form-title]');
+        const submit = form.querySelector('[data-action="saveMaintenance"]');
+        if (title) title.textContent = '创建维护规则';
+        if (submit) submit.textContent = '创建规则';
+        button.hidden = true;
+        saveFormState();
+        return;
+    }
+
     const form = button.closest('[data-form]') || button.closest('.resource-row');
     if (action === 'setRenewSettings' && !validateRenewSettingsForm(form)) return;
     if (!startLoading(button)) return;
@@ -1355,6 +1534,15 @@ document.addEventListener('click', event => {
         openContainerLog(button.getAttribute('data-service-id') || '');
     }
     let requestId;
+    if (action === 'saveMaintenance') {
+        const maintenanceForm = document.querySelector('[data-form="maintenanceRule"]');
+        const values = readForm(maintenanceForm);
+        const id = Number(values.id);
+        delete values.id;
+        requestId = post(id ? 'updateMaintenance' : 'createMaintenance', { ...values, ...(id ? { id } : {}) }, true);
+        if (requestId) button.setAttribute('data-request-id', requestId);
+        return;
+    }
     if (action === 'openContainerVolume') {
         const card = button.closest('[data-patch-key]');
         saveFormState();
@@ -1376,6 +1564,15 @@ document.addEventListener('click', event => {
         requestId = post(action, { ...readForm(form), ...readButtonData(button) }, true);
     }
     if (requestId) button.setAttribute('data-request-id', requestId);
+});
+
+document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const wrapper = document.querySelector('[data-custom-select].open');
+    if (!wrapper) return;
+    closeCustomSelects();
+    wrapper.querySelector('[data-select-trigger]')?.focus();
+    event.preventDefault?.();
 });
 
 document.addEventListener('input', event => {
@@ -1429,6 +1626,8 @@ document.addEventListener('change', event => {
     if (select && select.matches && select.matches('[data-field]')) saveFormState(select);
     if (select && select.matches && select.matches('.native-select')) syncCustomSelect(select);
     if (select && select.matches && select.matches('[data-field="type"]')) {
+        const maintenanceForm = select.closest('[data-form="maintenanceRule"]');
+        if (maintenanceForm) syncMaintenanceTypeFields(maintenanceForm);
         updateAutomationTaskFields();
         updateDefaultImageSelection();
     }
@@ -1447,7 +1646,11 @@ document.addEventListener('change', event => {
 });
 
 document.addEventListener('focusin', saveFocusState);
-document.addEventListener('focusout', clearFocusState);
+document.addEventListener('focusout', event => {
+    clearFocusState();
+    const wrapper = event.target?.closest?.('[data-multi-select]');
+    if (wrapper && !wrapper.contains(event.relatedTarget)) closeCustomSelects();
+});
 document.addEventListener('pointermove', updatePivotChartHover);
 document.addEventListener('pointerout', event => {
     const target = event.target;
@@ -1667,6 +1870,7 @@ window.addEventListener('message', event => {
 });
 
 restoreFormState();
+syncMaintenanceFormMode();
 restoreCollapsibleState();
 updateGiteeMode();
 updateAutomationTaskFields();

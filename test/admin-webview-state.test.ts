@@ -94,6 +94,10 @@ class FakeElement {
         return child;
     }
 
+    public contains(node: FakeElement | null): boolean {
+        return node === this || this.children.some(child => child.contains(node));
+    }
+
     public insertBefore(child: FakeElement, before: FakeElement | null): FakeElement {
         if (child.parent) {
             const currentIndex = child.parent.children.indexOf(child);
@@ -105,7 +109,7 @@ class FakeElement {
         const beforeIndex = before ? this.children.indexOf(before) : -1;
         this.children.splice(beforeIndex < 0 ? this.children.length : beforeIndex, 0, child);
         if (this.tagName === 'select' && child.tagName === 'option') {
-            this.options.push({ value: child.value });
+            this.options.push({ value: child.value, textContent: child.textContent });
         }
         return child;
     }
@@ -287,12 +291,12 @@ interface ScriptRuntime {
     dispatchMessage: (data: unknown) => void;
 }
 
-function runScript(document: FakeDocument, initialState: Record<string, unknown>): ScriptRuntime {
+function runScript(document: FakeDocument, initialState: Record<string, unknown>, scriptSource = ADMIN_WEBVIEW_SCRIPT): ScriptRuntime {
     let state = initialState;
     const messages: unknown[] = [];
     const scrollCalls: Array<[number, number]> = [];
     const windowListeners: WindowEventListener[] = [];
-    new Script(ADMIN_WEBVIEW_SCRIPT).runInNewContext({
+    new Script(scriptSource).runInNewContext({
         acquireVsCodeApi: () => ({
             getState: () => state,
             setState: (next: Record<string, unknown>) => { state = next; },
@@ -571,6 +575,23 @@ function createFormDocument(
     };
 }
 
+function withVirtualMaintenanceTypeHandler(): string {
+    const marker = '    },\n};\n\nconst getMaintenanceTypeHandler';
+    const replacement = `    },
+    future_maintenance: {
+        read: (_form, values) => values,
+        edit: (form, template) => { form.querySelector('[data-maintenance-type-fields="future_maintenance"]').querySelector('[data-field="futureValue"]').value = template.value; },
+        reset: form => { form.querySelector('[data-maintenance-type-fields="future_maintenance"]').querySelector('[data-field="futureValue"]').value = ''; },
+    },
+};
+
+const getMaintenanceTypeHandler`;
+    if (!ADMIN_WEBVIEW_SCRIPT.includes(marker)) {
+        throw new Error('Maintenance handler registration marker not found');
+    }
+    return ADMIN_WEBVIEW_SCRIPT.replace(marker, replacement);
+}
+
 function createLimitFormDocument(limit: {
     container_limit: number;
     cpu_r: number;
@@ -665,6 +686,127 @@ function createCollapsibleDocument(): { document: FakeDocument; uploadCard: Fake
     document.appendChild(uploadCard);
     document.appendChild(createCard);
     return { document, uploadCard, createCard };
+}
+
+function createMaintenanceFormDocument(): {
+    document: FakeDocument;
+    details: FakeElement;
+    title: FakeElement;
+    form: FakeElement;
+    type: FakeElement;
+    typeTrigger: FakeElement;
+    typeOptions: FakeElement[];
+    apiFields: FakeElement;
+    futureFields: FakeElement;
+    futureField: FakeElement;
+    id: FakeElement;
+    start: FakeElement;
+    end: FakeElement;
+    userCreate: FakeElement;
+    adminCreate: FakeElement;
+    scope: FakeElement;
+    scopeWrapper: FakeElement;
+    scopeTrigger: FakeElement;
+    scopeLabel: FakeElement;
+    scopeOptions: FakeElement[];
+    enabled: FakeElement;
+    announcement: FakeElement;
+    apiWrapper: FakeElement;
+    apiTrigger: FakeElement;
+    apiLabel: FakeElement;
+    apiOptions: FakeElement[];
+    edit: FakeElement;
+    cancel: FakeElement;
+    save: FakeElement;
+} {
+    const document = new FakeDocument();
+    const details = new FakeElement('details', { 'data-form': 'maintenance', open: '' });
+    const title = new FakeElement('strong', { 'data-maintenance-form-title': '' });
+    title.textContent = '创建维护规则';
+    const form = new FakeElement('div', { 'data-form': 'maintenanceRule' });
+    const id = new FakeElement('input', { 'data-field': 'id', 'data-persist-key': 'maintenance.id', type: 'hidden' });
+    const typeWrapper = new FakeElement('span', { 'data-custom-select': '' });
+    const typeTrigger = new FakeElement('button', { 'data-select-trigger': '', 'aria-expanded': 'false' });
+    const typeLabel = new FakeElement('span', { 'data-select-label': '' });
+    const typeMenu = new FakeElement('span', { 'data-select-menu': '' });
+    const type = new FakeElement('select', { class: 'native-select', 'data-field': 'type', 'data-persist-key': 'maintenance.type', value: 'api_maintenance' });
+    type.options.push({ value: 'api_maintenance' }, { value: 'future_maintenance' });
+    const typeOptions = ['api_maintenance', 'future_maintenance'].map(value => {
+        const option = new FakeElement('button', { 'data-select-option': '', 'data-select-value': value });
+        typeMenu.appendChild(option);
+        return option;
+    });
+    typeTrigger.appendChild(typeLabel);
+    typeWrapper.appendChild(typeTrigger);
+    typeWrapper.appendChild(type);
+    typeWrapper.appendChild(typeMenu);
+    const apiFields = new FakeElement('div', { 'data-maintenance-type-fields': 'api_maintenance' });
+    const futureFields = new FakeElement('div', { 'data-maintenance-type-fields': 'future_maintenance' });
+    const start = new FakeElement('input', { 'data-field': 'startTime', 'data-persist-key': 'maintenance.startTime', type: 'datetime-local' });
+    const end = new FakeElement('input', { 'data-field': 'endTime', 'data-persist-key': 'maintenance.endTime', type: 'datetime-local' });
+    const userCreate = new FakeElement('input', { 'data-field': 'apiRanges', 'data-persist-key': 'maintenance.apiRanges.user', type: 'checkbox', value: 'user_create' });
+    const adminCreate = new FakeElement('input', { 'data-field': 'apiRanges', 'data-persist-key': 'maintenance.apiRanges.admin', type: 'checkbox', value: 'admin_create' });
+    const apiWrapper = new FakeElement('span', { 'data-custom-select': '', 'data-multi-select': '' });
+    const apiTrigger = new FakeElement('button', { 'data-select-trigger': '', 'aria-expanded': 'false' });
+    const apiLabel = new FakeElement('span', { 'data-select-label': '' });
+    const apiMenu = new FakeElement('span', { 'data-select-menu': '' });
+    const apiOptions = [
+        new FakeElement('button', { 'data-select-option': '', 'data-multi-select-option': '', 'data-select-value': 'user_create' }),
+        new FakeElement('button', { 'data-select-option': '', 'data-multi-select-option': '', 'data-select-value': 'admin_create' }),
+    ];
+    apiOptions[0].textContent = '用户创建 API';
+    apiOptions[1].textContent = '管理员创建 API';
+    apiTrigger.appendChild(apiLabel);
+    apiWrapper.appendChild(apiTrigger);
+    apiOptions.forEach(option => apiMenu.appendChild(option));
+    apiWrapper.appendChild(apiMenu);
+    apiWrapper.appendChild(userCreate);
+    apiWrapper.appendChild(adminCreate);
+    const scopeWrapper = new FakeElement('span', { 'data-custom-select': '' });
+    const scopeTrigger = new FakeElement('button', { 'data-select-trigger': '', 'aria-expanded': 'false' });
+    const scopeLabel = new FakeElement('span', { 'data-select-label': '' });
+    const scopeMenu = new FakeElement('span', { 'data-select-menu': '' });
+    const scope = new FakeElement('select', { class: 'native-select', 'data-field': 'scope', 'data-persist-key': 'maintenance.scope', value: '0' });
+    const scopeOptions = ['普通用户', '普通用户和白名单用户', '所有用户'].map((label, index) => {
+        const nativeOption = new FakeElement('option', { value: String(index) });
+        nativeOption.textContent = label;
+        scope.appendChild(nativeOption);
+        const option = new FakeElement('button', { 'data-select-option': '', 'data-select-value': String(index) });
+        option.textContent = label;
+        scopeMenu.appendChild(option);
+        return option;
+    });
+    scopeTrigger.appendChild(scopeLabel);
+    scopeWrapper.appendChild(scopeTrigger);
+    scopeWrapper.appendChild(scope);
+    scopeWrapper.appendChild(scopeMenu);
+    const enabled = new FakeElement('input', { 'data-field': 'enabled', 'data-persist-key': 'maintenance.enabled', type: 'hidden', value: 'true' });
+    const announcement = new FakeElement('textarea', { 'data-field': 'announcement', 'data-persist-key': 'maintenance.announcement' });
+    const save = new FakeElement('button', { 'data-action': 'saveMaintenance' });
+    const cancel = new FakeElement('button', { 'data-action': 'cancelMaintenanceEdit', hidden: '' });
+    const edit = new FakeElement('button', {
+        'data-action': 'editMaintenance',
+        'data-id': '77',
+        'data-maintenance-type': 'api_maintenance',
+        'data-maintenance-template': JSON.stringify({
+            start_at: '2026-12-28T10:15:00+05:30',
+            end_at: '2026-12-28T11:45:00+05:30',
+            api_ranges: ['user_create', 'admin_create'],
+        }),
+        'data-maintenance-scope': '1',
+        'data-maintenance-enabled': 'true',
+        'data-maintenance-announcement': 'planned',
+    });
+
+    [start, end, apiWrapper].forEach(element => apiFields.appendChild(element));
+    const futureField = new FakeElement('input', { 'data-field': 'futureValue', 'data-persist-key': 'maintenance.future.value', type: 'text' });
+    futureFields.appendChild(futureField);
+    [id, typeWrapper, apiFields, futureFields, scopeWrapper, enabled, announcement, save, cancel].forEach(element => form.appendChild(element));
+    details.appendChild(title);
+    details.appendChild(form);
+    document.appendChild(details);
+    document.appendChild(edit);
+    return { document, details, title, form, type, typeTrigger, typeOptions, apiFields, futureFields, futureField, id, start, end, userCreate, adminCreate, apiWrapper, apiTrigger, apiLabel, apiOptions, scope, scopeWrapper, scopeTrigger, scopeLabel, scopeOptions, enabled, announcement, edit, cancel, save };
 }
 
 describe('Admin Webview state', () => {
@@ -1311,6 +1453,253 @@ describe('Admin Webview state', () => {
             { command: 'setSelectOpen', open: true },
             { command: 'setSelectOpen', open: false },
         ]);
+    });
+
+    it('edits, cancels, and submits maintenance rules through the live Webview controls', () => {
+        const formFixture = createMaintenanceFormDocument();
+        const runtime = runScript(formFixture.document, {});
+
+        formFixture.document.dispatch('click', formFixture.edit);
+        expect(formFixture.details.open).toBe(true);
+        expect(formFixture.start.value).toBe('2026-12-28T12:45');
+        expect(formFixture.end.value).toBe('2026-12-28T14:15');
+        expect(formFixture.userCreate.checked).toBe(true);
+        expect(formFixture.adminCreate.checked).toBe(true);
+        expect(formFixture.apiLabel.textContent).toBe('用户创建 API、管理员创建 API');
+        expect(formFixture.scope.value).toBe('1');
+        expect(formFixture.scopeLabel.textContent).toBe('普通用户和白名单用户');
+        expect(formFixture.announcement.value).toBe('planned');
+        expect(formFixture.title.textContent).toBe('编辑维护规则');
+        expect(formFixture.typeTrigger.disabled).toBe(true);
+        formFixture.document.dispatch('click', formFixture.typeTrigger);
+        formFixture.document.dispatch('click', formFixture.typeOptions[1]);
+        expect(formFixture.type.value).toBe('api_maintenance');
+
+        formFixture.document.dispatch('click', formFixture.cancel);
+        expect(formFixture.typeTrigger.disabled).toBe(false);
+        expect(formFixture.id.value).toBe('');
+        expect(formFixture.start.value).toBe('');
+        expect(formFixture.userCreate.checked).toBe(false);
+        expect(formFixture.enabled.value).toBe('true');
+        expect(formFixture.title.textContent).toBe('创建维护规则');
+
+        formFixture.document.dispatch('click', formFixture.edit);
+        formFixture.start.value = '2026-12-28T10:30';
+        formFixture.document.dispatch('click', formFixture.scopeTrigger);
+        formFixture.document.dispatch('click', formFixture.scopeOptions[2]);
+        formFixture.scope.value = '2';
+        formFixture.announcement.value = '';
+        formFixture.document.dispatch('click', formFixture.save);
+        const request = runtime.messages.find(message => (message as { command?: string }).command === 'updateMaintenance') as Record<string, unknown>;
+        expect(request).toMatchObject({
+            command: 'updateMaintenance',
+            id: 77,
+            type: 'api_maintenance',
+            startTime: '2026-12-28T10:30',
+            endTime: '2026-12-28T14:15',
+            apiRanges: ['user_create', 'admin_create'],
+            scope: 2,
+            announcement: '',
+            enabled: true,
+        });
+    });
+
+    it('keeps a disabled maintenance rule disabled when editing and submitting it', () => {
+        const form = createMaintenanceFormDocument();
+        form.edit.setAttribute('data-maintenance-enabled', 'false');
+        const runtime = runScript(form.document, {});
+        form.document.dispatch('click', form.edit);
+        expect(form.enabled.value).toBe('false');
+        form.document.dispatch('click', form.save);
+        const request = runtime.messages.find(message => (message as { command?: string }).command === 'updateMaintenance') as Record<string, unknown>;
+        expect(request.enabled).toBe(false);
+    });
+
+    it('switches maintenance type field containers and excludes inactive drafts from submission', () => {
+        const form = createMaintenanceFormDocument();
+        const runtime = runScript(form.document, {});
+        expect(form.apiFields.hidden).toBe(false);
+        expect(form.futureFields.hidden).toBe(true);
+        expect(form.futureField.disabled).toBe(true);
+
+        form.userCreate.checked = true;
+        form.document.dispatch('change', form.userCreate);
+        form.futureField.value = 'future draft';
+        form.document.dispatch('input', form.futureField);
+        form.type.value = 'future_maintenance';
+        form.document.dispatch('change', form.type);
+        expect(form.apiFields.hidden).toBe(true);
+        expect(form.start.disabled).toBe(true);
+        expect(form.userCreate.disabled).toBe(true);
+        expect(form.futureFields.hidden).toBe(false);
+        expect(form.futureField.disabled).toBe(false);
+        expect(runtime.getState().fields).toMatchObject({
+            'maintenance.apiRanges.user': true,
+            'maintenance.future.value': 'future draft',
+        });
+
+        form.document.dispatch('click', form.save);
+        const request = runtime.messages.find(message => (message as { command?: string }).command === 'createMaintenance') as Record<string, unknown>;
+        expect(request).toMatchObject({ type: 'future_maintenance', futureValue: 'future draft', scope: 0, enabled: true });
+        expect(request).not.toHaveProperty('apiRanges');
+        expect(request).not.toHaveProperty('startTime');
+
+        const restored = createMaintenanceFormDocument();
+        runScript(restored.document, runtime.getState());
+        expect(restored.type.value).toBe('future_maintenance');
+        expect(restored.apiFields.hidden).toBe(true);
+        expect(restored.userCreate.disabled).toBe(true);
+        expect(restored.futureFields.hidden).toBe(false);
+        expect(restored.futureField.value).toBe('future draft');
+    });
+
+    it('dispatches a virtual maintenance type to isolated edit, read, and reset handlers', () => {
+        const form = createMaintenanceFormDocument();
+        form.edit.setAttribute('data-maintenance-type', 'future_maintenance');
+        form.edit.setAttribute('data-maintenance-template', JSON.stringify({ value: 'future template value' }));
+        const runtime = runScript(form.document, {}, withVirtualMaintenanceTypeHandler());
+        form.userCreate.checked = true;
+        form.document.dispatch('change', form.userCreate);
+        form.start.value = '2026-12-29T09:00';
+
+        form.document.dispatch('click', form.edit);
+        expect(form.type.value).toBe('future_maintenance');
+        expect(form.type.disabled).toBe(true);
+        expect(form.apiFields.hidden).toBe(true);
+        expect(form.userCreate.disabled).toBe(true);
+        expect(form.futureFields.hidden).toBe(false);
+        expect(form.futureField.value).toBe('future template value');
+        expect(form.start.value).toBe('2026-12-29T09:00');
+
+        form.futureField.value = 'edited future value';
+        form.document.dispatch('click', form.save);
+        const request = runtime.messages.find(message => (message as { command?: string }).command === 'updateMaintenance') as Record<string, unknown>;
+        expect(request).toMatchObject({ type: 'future_maintenance', futureValue: 'edited future value' });
+        expect(request).not.toHaveProperty('apiRanges');
+        expect(request).not.toHaveProperty('startTime');
+
+        form.document.dispatch('click', form.cancel);
+        expect(form.type.value).toBe('api_maintenance');
+        expect(form.futureFields.hidden).toBe(true);
+        expect(form.futureField.value).toBe('');
+        expect(form.apiFields.hidden).toBe(false);
+        expect(form.userCreate.checked).toBe(false);
+        expect(form.scope.value).toBe('0');
+        expect(form.enabled.value).toBe('true');
+    });
+
+    it('locks the edited maintenance type and cancel restores the first registered type', () => {
+        const form = createMaintenanceFormDocument();
+        const runtime = runScript(form.document, {});
+        form.document.dispatch('click', form.edit);
+        expect(form.type.value).toBe('api_maintenance');
+        expect(form.type.disabled).toBe(true);
+        expect(form.apiFields.hidden).toBe(false);
+        expect(form.type.value).toBe('api_maintenance');
+
+        form.document.dispatch('click', form.cancel);
+        expect(form.type.value).toBe('api_maintenance');
+        expect(form.type.disabled).toBe(false);
+        expect(form.enabled.value).toBe('true');
+        expect(runtime.getState().fields).toMatchObject({ 'maintenance.id': '' });
+    });
+
+    it('ignores unregistered maintenance types that match inherited object properties', () => {
+        const form = createMaintenanceFormDocument();
+        runScript(form.document, {});
+        form.edit.setAttribute('data-maintenance-type', 'toString');
+
+        form.document.dispatch('click', form.edit);
+
+        expect(form.id.value).toBe('');
+        expect(form.type.value).toBe('api_maintenance');
+    });
+
+    it('re-enables the maintenance submit button after a failed create request completes', () => {
+        const form = createMaintenanceFormDocument();
+        const runtime = runScript(form.document, {});
+
+        form.document.dispatch('click', form.save);
+        expect(form.save.disabled).toBe(true);
+        const request = runtime.messages.find(message => (message as { command?: string }).command === 'createMaintenance') as { requestId: string };
+
+        runtime.dispatchMessage({ command: 'operationComplete', action: 'saveMaintenance', requestId: request.requestId });
+
+        expect(form.save.disabled).toBe(false);
+        expect(form.save.classList.contains('is-loading')).toBe(false);
+    });
+
+    it('persists custom maintenance scope selection and supports Escape keyboard dismissal', () => {
+        const form = createMaintenanceFormDocument();
+        const runtime = runScript(form.document, {});
+        form.document.dispatch('click', form.scopeTrigger);
+        form.document.dispatch('click', form.scopeOptions[2]);
+        expect(form.scope.value).toBe('2');
+        expect(form.scopeLabel.textContent).toBe('所有用户');
+        expect(runtime.getState().fields).toMatchObject({ 'maintenance.scope': '2' });
+
+        form.document.dispatch('click', form.scopeTrigger);
+        form.document.dispatch('keydown', form.scopeTrigger, { key: 'Escape', preventDefault: vi.fn() });
+        expect(form.scopeWrapper.classList.contains('open')).toBe(false);
+        expect(form.scopeTrigger.getAttribute('aria-expanded')).toBe('false');
+        expect(form.document.activeElement).toBe(form.scopeTrigger);
+    });
+
+    it('keeps maintenance API multi-select open while toggling and closes it on Escape', () => {
+        const form = createMaintenanceFormDocument();
+        const runtime = runScript(form.document, {});
+
+        form.document.dispatch('click', form.apiTrigger);
+        expect(form.apiTrigger.getAttribute('aria-expanded')).toBe('true');
+        form.document.dispatch('click', form.apiOptions[0]);
+        expect(form.userCreate.checked).toBe(true);
+        expect(form.apiLabel.textContent).toBe('用户创建 API');
+        expect(form.apiTrigger.getAttribute('aria-expanded')).toBe('true');
+        form.document.dispatch('click', form.apiOptions[1]);
+        expect(form.apiLabel.textContent).toBe('用户创建 API、管理员创建 API');
+        expect(runtime.getState().fields).toMatchObject({
+            'maintenance.apiRanges.user': true,
+            'maintenance.apiRanges.admin': true,
+        });
+
+        form.document.dispatch('keydown', form.apiTrigger, { key: 'Escape', preventDefault: vi.fn() });
+        expect(form.apiWrapper.classList.contains('open')).toBe(false);
+        expect(form.apiTrigger.getAttribute('aria-expanded')).toBe('false');
+        expect(form.document.activeElement).toBe(form.apiTrigger);
+
+        form.document.dispatch('click', form.apiTrigger);
+        form.document.dispatch('click', new FakeElement('button'));
+        expect(form.apiWrapper.classList.contains('open')).toBe(false);
+
+        form.document.dispatch('click', form.apiTrigger);
+        form.document.dispatch('focusout', form.apiTrigger, { relatedTarget: form.apiOptions[0] });
+        expect(form.apiWrapper.classList.contains('open')).toBe(true);
+        form.document.dispatch('focusout', form.apiOptions[1], { relatedTarget: form.scope });
+        expect(form.apiWrapper.classList.contains('open')).toBe(false);
+        expect(form.apiTrigger.getAttribute('aria-expanded')).toBe('false');
+        expect(form.userCreate.checked).toBe(true);
+        expect(form.adminCreate.checked).toBe(true);
+
+        const restored = createMaintenanceFormDocument();
+        runScript(restored.document, runtime.getState());
+        expect(restored.userCreate.checked).toBe(true);
+        expect(restored.adminCreate.checked).toBe(true);
+        expect(restored.apiLabel.textContent).toBe('用户创建 API、管理员创建 API');
+    });
+
+    it('restores maintenance edit mode and its draft after the Webview is recreated', () => {
+        const original = createMaintenanceFormDocument();
+        const runtime = runScript(original.document, {});
+        original.document.dispatch('click', original.edit);
+
+        const restored = createMaintenanceFormDocument();
+        runScript(restored.document, runtime.getState());
+
+        expect(restored.id.value).toBe('77');
+        expect(restored.start.value).toBe('2026-12-28T12:45');
+        expect(restored.title.textContent).toBe('编辑维护规则');
+        expect(restored.save.textContent).toBe('保存修改');
+        expect(restored.cancel.hidden).toBe(false);
     });
 
     it('filters image choices locally, keeps the menu open for search, and clears the query after selection', () => {

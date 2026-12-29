@@ -299,6 +299,20 @@ export interface RenewSettingsRequest {
 
 export type RenewSettingsResponse = RenewSettingsRequest;
 
+export interface MaintenanceCreateRequest {
+    type: string;
+    enabled: boolean;
+    template: Record<string, unknown>;
+    scope: number;
+    announcement?: string;
+}
+
+export type MaintenanceUpdateRequest = Partial<MaintenanceCreateRequest>;
+
+export interface MaintenanceResponse extends Required<MaintenanceCreateRequest> {
+    id: number;
+}
+
 export interface ImageReferenceRequest {
     full_name: string;
 }

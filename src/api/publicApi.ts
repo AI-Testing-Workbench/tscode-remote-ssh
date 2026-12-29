@@ -15,6 +15,7 @@ import {
     withContainerCreationProgress,
 } from '../containerCreationNotifications';
 import { showCopyableErrorMessage } from '../copyableErrorMessage';
+import { showMaintenanceAnnouncement } from '../maintenanceNotifications';
 import { Log } from '../common/logger';
 import { getRemoteSettings, RemoteSettings } from '../settings';
 import { UserIdProvider } from '../user';
@@ -490,7 +491,9 @@ export function createPublicUserContainerApi(
             }
             if (showNotifications) {
                 try {
-                    await showCopyableErrorMessage(callbackError.message, { modal: true });
+                    if (!showMaintenanceAnnouncement(callbackError)) {
+                        await showCopyableErrorMessage(callbackError.message, { modal: true });
+                    }
                 } catch {
                     // A UI notification must not hide the callback failure.
                 }

@@ -15,6 +15,7 @@ describe('public user container API', () => {
         vi.restoreAllMocks();
         vscode.window.showErrorMessage.mockReset();
         vscode.window.showInformationMessage.mockReset();
+        vscode.window.createWebviewPanel.mockReset();
         vscode.window.withProgress.mockReset().mockImplementation((_options, task) => (
             task({ report: vi.fn() }, {} as never) as Promise<unknown>
         ));
@@ -88,6 +89,40 @@ describe('public user container API', () => {
             '复制',
         );
         expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+    });
+
+    it('shows a maintenance announcement instead of the creation error and preserves rejection', async () => {
+        const userApi = createUserApi();
+        const error = new RestClientError('http', 'CL_MAINTENANCE', '维护窗口公告', 512);
+        vi.mocked(userApi.createContainer).mockRejectedValue(error);
+        const api = createApi(userApi);
+
+        await expect(api.createContainer(
+            { plugin_id: 'example.plugin' },
+            { showNotifications: true },
+        )).rejects.toBe(error);
+
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('TestAgent 云端沙箱 公告', {
+            modal: true,
+            detail: '维护窗口公告',
+        });
+        expect(vscode.window.createWebviewPanel).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
+    it('does not add a maintenance notification when public API notifications are disabled', async () => {
+        const userApi = createUserApi();
+        const error = new RestClientError('http', 'CL_MAINTENANCE', '静默公告', 512);
+        vi.mocked(userApi.createContainer).mockRejectedValue(error);
+        const api = createApi(userApi);
+
+        await expect(api.createContainer(
+            { plugin_id: 'example.plugin' },
+            { showNotifications: false },
+        )).rejects.toBe(error);
+
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
     });
 
     it('exposes only the versioned user API methods and fills the current user ID internally', async () => {
@@ -889,6 +924,28 @@ describe('public user container API', () => {
             { modal: true },
             '复制',
         );
+    });
+
+    it.each([false, true])('preserves callback cleanup and announcement notification setting %s', async showNotifications => {
+        const userApi = createUserApi();
+        const api = createApi(userApi);
+        const announcement = new RestClientError('http', 'CL_MAINTENANCE', '维护公告', 512);
+
+        await expect(api.createContainer({
+            plugin_id: 'example.plugin',
+            callbacks: { postCompleted: () => { throw announcement; } },
+        }, { showNotifications })).rejects.toMatchObject({ cause: announcement });
+
+        expect(userApi.deleteContainer).toHaveBeenCalledWith('service-1');
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+        if (showNotifications) {
+            expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('TestAgent 云端沙箱 公告', {
+                modal: true,
+                detail: '维护公告',
+            });
+        } else {
+            expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+        }
     });
 
     it('adds the configured Name to public status and falls back to Host for old entries', async () => {

@@ -810,6 +810,53 @@ describe('RestClient', () => {
         expect(readJsonBody(requests[1])).toEqual(settings);
     });
 
+    it('uses the administrator maintenance rule endpoints and request contracts', async () => {
+        const rule = {
+            id: 7,
+            type: 'scheduled',
+            enabled: true,
+            template: { message: 'maintenance' },
+            scope: 2,
+            announcement: 'Scheduled maintenance',
+        };
+        const responses = [
+            jsonResponse(200, [rule]),
+            jsonResponse(200, rule),
+            jsonResponse(200, rule),
+            jsonResponse(200, { ...rule, enabled: false }),
+            { statusCode: 204, body: Buffer.alloc(0) },
+        ];
+        const requests: RestHttpRequest[] = [];
+        const transport = vi.fn(async (request: RestHttpRequest): Promise<RestHttpResponse> => {
+            requests.push(request);
+            return responses.shift()!;
+        });
+        const client = new RestClient('https://api.example.test/v1', { transport, operatorUserId: 'admin-1' });
+
+        await expect(client.admin.listMaintenance()).resolves.toEqual([rule]);
+        await expect(client.admin.createMaintenance({
+            type: 'scheduled', enabled: true, template: { message: 'maintenance' }, scope: 2,
+            announcement: 'Scheduled maintenance',
+        })).resolves.toEqual(rule);
+        await expect(client.admin.getMaintenance(7)).resolves.toEqual(rule);
+        await expect(client.admin.updateMaintenance(7, { enabled: false })).resolves.toEqual({ ...rule, enabled: false });
+        await expect(client.admin.deleteMaintenance(7)).resolves.toBeUndefined();
+
+        expect(requests.map(request => `${request.method} ${request.url.pathname}`)).toEqual([
+            'GET /v1/admin/maintenance',
+            'POST /v1/admin/maintenance',
+            'GET /v1/admin/maintenance/7',
+            'POST /v1/admin/maintenance/7',
+            'POST /v1/admin/maintenance/7/delete',
+        ]);
+        expect(readJsonBody(requests[1])).toEqual({
+            type: 'scheduled', enabled: true, template: { message: 'maintenance' }, scope: 2,
+            announcement: 'Scheduled maintenance',
+        });
+        expect(readJsonBody(requests[3])).toEqual({ enabled: false });
+        expect(requests.every(request => request.headers[ADMIN_OPERATOR_USER_ID_HEADER] === 'admin-1')).toBe(true);
+    });
+
     it('rejects invalid renewal settings without sending a request', async () => {
         const { requests, transport } = createTransport(jsonResponse(200, { renew_time: 24, renew_max: 3 }));
         const client = new RestClient('https://api.example.test', { transport, operatorUserId: 'admin-1' });
@@ -899,6 +946,41 @@ describe('RestClient', () => {
                 kind: 'response',
                 code: REST_ERROR_CODES.INVALID_RESPONSE,
             });
+        }
+    });
+
+    it('recognizes maintenance responses with a missing message and preserves the original message when present', async () => {
+        const cases: Array<{ body: unknown; message: string }> = [
+            { body: { code: 'CL_MAINTENANCE', message: ' Scheduled maintenance\n ' }, message: ' Scheduled maintenance\n ' },
+            { body: { code: 'CL_MAINTENANCE' }, message: '' },
+            { body: { code: 'CL_MAINTENANCE', message: null }, message: '' },
+            { body: { code: 'CL_MAINTENANCE', message: 42 }, message: '' },
+        ];
+
+        for (const { body, message } of cases) {
+            const { transport } = createTransport(jsonResponse(512, body));
+            const client = new RestClient('https://api.example.test', { transport });
+
+            await expect(client.user.getContainer('service-1')).rejects.toMatchObject({
+                kind: 'http',
+                code: 'CL_MAINTENANCE',
+                statusCode: 512,
+                message,
+            });
+        }
+    });
+
+    it('does not treat other 512 errors or maintenance codes on another status as announcements', async () => {
+        const cases = [
+            { statusCode: 512, body: { code: 'other', message: 'other error' } },
+            { statusCode: 500, body: { code: 'CL_MAINTENANCE' } },
+        ];
+
+        for (const { statusCode, body } of cases) {
+            const { transport } = createTransport(jsonResponse(statusCode, body));
+            const client = new RestClient('https://api.example.test', { transport });
+
+            await expect(client.user.getContainer('service-1')).rejects.not.toMatchObject({ code: 'CL_MAINTENANCE' });
         }
     });
 

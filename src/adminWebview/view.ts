@@ -15,8 +15,9 @@ import {
     defaultImageGroupLabel,
     defaultImageTypeForContainer,
 } from './containerTypes';
-import type { AdminDataPivotState, AdminDefaultImage, AdminPanelState, AdminRenewSettingsState, AdminTab, AdminVolumeState } from './types';
+import type { AdminDataPivotState, AdminDefaultImage, AdminMaintenanceState, AdminPanelState, AdminRenewSettingsState, AdminTab, AdminVolumeState } from './types';
 import type { DataPivotAggregate, DataPivotSelection } from '../dataPivot';
+import { MAINTENANCE_TYPES, type KnownMaintenanceType } from '../maintenanceTypes';
 
 interface SelectOption {
     value: string;
@@ -24,6 +25,40 @@ interface SelectOption {
     selected?: boolean;
     disabled?: boolean;
 }
+
+interface MaintenanceTypeViewHandler {
+    renderFormFields(): string;
+    inspectTemplate(template: unknown): { valid: boolean; searchText: string; summary: string };
+    serializeTemplate(template: unknown): unknown | undefined;
+}
+
+const maintenanceTypeViewHandlers = {
+    api_maintenance: {
+        renderFormFields: () => `<label>开始时间<input data-field="startTime" data-persist-key="maintenance.startTime" type="datetime-local" required></label>
+            <label>结束时间<input data-field="endTime" data-persist-key="maintenance.endTime" type="datetime-local" required></label>
+            <fieldset class="maintenance-api-field"><legend>维护 API</legend><span class="maintenance-api-select select-wrap custom-select" data-custom-select data-multi-select>
+                <button class="select-trigger" type="button" data-select-trigger aria-haspopup="listbox" aria-expanded="false"><span data-select-label>请选择待维护的 API</span><span class="select-trigger-arrow" aria-hidden="true"></span></button>
+                <span class="select-menu" data-select-menu role="listbox" aria-label="待维护的 API" aria-multiselectable="true">
+                    <button class="select-option" type="button" role="option" data-select-option data-multi-select-option data-select-value="user_create" aria-checked="false"><span class="maintenance-api-check" aria-hidden="true"></span>用户创建 API</button>
+                    <button class="select-option" type="button" role="option" data-select-option data-multi-select-option data-select-value="admin_create" aria-checked="false"><span class="maintenance-api-check" aria-hidden="true"></span>管理员创建 API</button>
+                </span>
+                <span class="maintenance-api-fields" aria-hidden="true"><input data-field="apiRanges" data-persist-key="maintenance.apiRanges.user" type="checkbox" value="user_create"><input data-field="apiRanges" data-persist-key="maintenance.apiRanges.admin" type="checkbox" value="admin_create"></span>
+            </span></fieldset>`,
+        inspectTemplate: template => {
+            if (!isKnownApiMaintenanceTemplate(template)) {
+                return { valid: false, searchText: renderMaintenanceTemplateJson(template), summary: `<pre class="maintenance-template">${escapeHtml(renderMaintenanceTemplateJson(template))}</pre>` };
+            }
+            const apiRanges = template.api_ranges;
+            const summary = `<span><small>开始时间</small><strong>${escapeHtml(formatMaintenanceBeijingTime(template.start_at))}</strong></span><span><small>结束时间</small><strong>${escapeHtml(formatMaintenanceBeijingTime(template.end_at))}</strong></span><span><small>维护 API</small><strong>${escapeHtml(apiRanges.map(maintenanceApiLabel).join('、'))}</strong></span>`;
+            return { valid: true, searchText: `${formatMaintenanceBeijingTime(template.start_at)} ${formatMaintenanceBeijingTime(template.end_at)} ${apiRanges.map(maintenanceApiLabel).join(' ')} ${apiRanges.join(' ')}`, summary };
+        },
+        serializeTemplate: template => isKnownApiMaintenanceTemplate(template) ? {
+            ...template,
+            start_at: `${formatMaintenanceBeijingTime(template.start_at).replace(' ', 'T')}:00+08:00`,
+            end_at: `${formatMaintenanceBeijingTime(template.end_at).replace(' ', 'T')}:00+08:00`,
+        } : undefined,
+    },
+} satisfies Record<KnownMaintenanceType, MaintenanceTypeViewHandler>;
 
 const TASK_TYPE_DESCRIPTIONS: Record<number, string> = {
     0: '低码自动化任务',
@@ -98,6 +133,7 @@ function renderReadyPage(state: AdminPanelState): string {
             ${renderTabButton('volume', '卷管理', state.activeTab)}
             ${renderTabButton('whitelist', '白名单用户管理', state.activeTab)}
             ${renderTabButton('adminUsers', '管理员用户管理', state.activeTab)}
+            ${renderTabButton('maintenance', '维护管理', state.activeTab)}
             ${renderTabButton('dataPivot', '数据透视', state.activeTab)}
         </nav>
         ${renderTabContent(state)}
@@ -125,6 +161,8 @@ function renderTabContent(state: AdminPanelState): string {
             })), state.search);
         case 'adminUsers':
             return renderUsersTab('admin', '管理员用户', state.adminUsers.map(userId => ({ userId })), state.search);
+        case 'maintenance':
+            return renderMaintenanceTab(state.maintenance);
         case 'dataPivot':
             return renderDataPivotTab(state.dataPivot);
     }
@@ -717,6 +755,144 @@ function renderLimitForm(limit: ContainerLimitResponse | undefined): string {
     </div>`;
 }
 
+function renderMaintenanceTab(maintenance: AdminMaintenanceState | undefined): string {
+    const current = maintenance ?? { status: 'idle' as const, rules: [] };
+    if (current.status === 'idle' || current.status === 'loading' || current.status === 'error' && !current.rules.length) {
+        const loading = current.status !== 'error';
+        return `<section class="tab-panel" data-tab-panel data-patch-key="tab-maintenance" aria-labelledby="maintenance-tab">
+            <div class="section-heading"><h2 id="maintenance-tab">维护管理</h2></div>
+            <div class="volume-status-card${loading ? '' : ' volume-error-card'}" role="status">
+                ${loading ? '<span class="spinner" aria-hidden="true"></span>' : '<span class="volume-status-icon error" aria-hidden="true">!</span>'}
+                <h3>${loading ? '正在读取维护规则' : '维护规则暂时无法加载'}</h3>
+                <p>${escapeHtml(current.error ?? '切换到维护管理后将读取规则。')}</p>
+                ${loading ? '' : '<button class="primary-button" type="button" data-action="retryMaintenance">重新加载</button>'}
+            </div>
+        </section>`;
+    }
+    const validRules = current.rules.filter(isMaintenanceRuleResponse);
+    const rows = validRules.map(renderMaintenanceRule).join('');
+    const visibleRuleCount = validRules.length;
+    return `<section class="tab-panel" data-tab-panel data-patch-key="tab-maintenance" aria-labelledby="maintenance-tab">
+        <div class="section-heading"><h2 id="maintenance-tab">维护规则 <span class="count-badge tag">${visibleRuleCount} 条</span></h2></div>
+        <details class="inline-form user-form collapsible-card maintenance-card" data-form="maintenance" open>
+            <summary class="collapsible-summary"><strong data-maintenance-form-title>创建维护规则</strong><span>设置维护信息</span><span class="collapse-chevron" aria-hidden="true"></span></summary>
+            <div class="user-form-body maintenance-form" data-form="maintenanceRule">
+                <input data-field="id" data-persist-key="maintenance.id" type="hidden">
+                <label class="maintenance-type-field">维护类型${renderStyledSelect('data-field="type" data-persist-key="maintenance.type"', MAINTENANCE_TYPES.map((entry, index) => ({ value: entry.type, label: entry.label, selected: index === 0 })))}</label>
+                ${renderMaintenanceTypeFormPanels()}
+                <label>用户范围${renderStyledSelect('data-field="scope" data-persist-key="maintenance.scope"', [{ value: '0', label: '普通用户', selected: true }, { value: '1', label: '普通用户和白名单用户' }, { value: '2', label: '所有用户' }])}</label>
+                <label class="maintenance-announcement-field">公告<textarea data-field="announcement" data-persist-key="maintenance.announcement" rows="3"></textarea></label>
+                <input data-field="enabled" data-persist-key="maintenance.enabled" type="hidden" value="true">
+                <div class="form-actions"><button class="primary-button" type="button" data-action="saveMaintenance">创建规则</button><button class="small-button" type="button" data-action="cancelMaintenanceEdit" hidden>清空输入</button></div>
+            </div>
+        </details>
+        ${current.error ? `<p class="limit-validation-error" role="alert">${escapeHtml(current.error)} <button class="small-button" type="button" data-action="retryMaintenance">重试</button></p>` : ''}
+        ${renderSearchBox('搜索维护规则...', '')}
+        ${renderListControls('maintenance', 'maintenance', renderMaintenanceTypeFilter(validRules))}
+        <div class="resource-list" data-resource-list><div class="resource-items" data-resource-items>${rows}</div>${visibleRuleCount ? '<p class="empty-message" data-empty-search hidden>没有匹配的维护规则</p>' : '<p class="empty-message" data-empty-data>暂无维护规则</p>'}</div>
+    </section>`;
+}
+
+function renderMaintenanceTypeFilter(rules: import('../api/models').MaintenanceResponse[]): string {
+    const types = [...new Set(rules.map(rule => rule.type))];
+    const options: SelectOption[] = [{ value: 'all', label: '全部类型' }, ...types.map(type => ({
+        value: `type:${type}`,
+        label: MAINTENANCE_TYPES.find(entry => entry.type === type)?.label ?? `未知类型(${type})`,
+    }))];
+    return `<label class="control-inline"><span>类型过滤</span>${renderStyledSelect('data-type-filter', options)}</label>`;
+}
+
+function renderMaintenanceTypeFormPanels(): string {
+    return MAINTENANCE_TYPES.map(({ type }) => `<div data-maintenance-type-fields="${type}">${maintenanceTypeViewHandlers[type].renderFormFields()}</div>`).join('');
+}
+
+function isMaintenanceRuleResponse(value: unknown): value is import('../api/models').MaintenanceResponse {
+    return value !== null && typeof value === 'object'
+        && typeof (value as Record<string, unknown>).id === 'number'
+        && typeof (value as Record<string, unknown>).type === 'string'
+        && typeof (value as Record<string, unknown>).enabled === 'boolean'
+        && typeof (value as Record<string, unknown>).scope === 'number';
+}
+
+function renderMaintenanceRule(rule: import('../api/models').MaintenanceResponse): string {
+    const metadata = MAINTENANCE_TYPES.find(entry => entry.type === rule.type);
+    const handler = metadata ? maintenanceTypeViewHandlers[metadata.type] : undefined;
+    const renderedTemplate = handler?.inspectTemplate(rule.template);
+    const templateKnown = renderedTemplate?.valid === true;
+    const label = metadata?.label ?? `未知类型 (${rule.type})`;
+    const scopeLabel = maintenanceScopeLabel(rule.scope);
+    const announcement = typeof rule.announcement === 'string' ? rule.announcement : '';
+    const templateSearchText = renderedTemplate?.searchText ?? renderMaintenanceTemplateJson(rule.template);
+    const searchText = [label, rule.enabled ? '启用' : '停用', announcement, templateSearchText, scopeLabel].join(' ');
+    const readonly = !templateKnown || ![0, 1, 2].includes(rule.scope) || typeof rule.announcement !== 'string';
+    const templateSummary = renderedTemplate?.summary ?? `<pre class="maintenance-template">${escapeHtml(renderMaintenanceTemplateJson(rule.template))}</pre>`;
+    const commonSummary = `<div class="maintenance-details">${templateKnown ? templateSummary : ''}<span><small>用户范围</small><strong>${escapeHtml(scopeLabel)}</strong></span><span class="maintenance-announcement"><small>公告</small><strong>${escapeHtml(announcement || '(空)')}</strong></span></div>`;
+    const editTemplate = handler?.serializeTemplate(rule.template);
+    const editData = editTemplate ? ` data-maintenance-template="${escapeAttribute(JSON.stringify(editTemplate))}" data-maintenance-scope="${rule.scope}" data-maintenance-enabled="${rule.enabled}" data-maintenance-announcement="${escapeAttribute(announcement)}"` : '';
+    return `<article class="resource-row searchable maintenance-row" data-patch-key="maintenance:${rule.id}" data-search-text="${escapeAttribute(searchText)}" data-sort-id="${rule.id}" data-filter-type="${escapeAttribute(`type:${rule.type}`)}" data-filter-status="${rule.enabled ? 'enabled' : 'disabled'}">
+        <div class="maintenance-card-heading"><div class="maintenance-title"><strong>${escapeHtml(label)}</strong><span class="status-chip tag ${rule.enabled ? 'maintenance-status-enabled' : 'maintenance-status-disabled'}">${rule.enabled ? '已启用' : '已停用'}</span>${readonly ? '<span class="tag warning-tag">只读</span>' : ''}</div></div>
+        ${templateKnown ? '' : templateSummary}${commonSummary}
+        <div class="row-actions">${readonly ? '' : `<button class="small-button" type="button" data-action="editMaintenance" data-id="${rule.id}" data-maintenance-type="${escapeAttribute(rule.type)}"${editData}>编辑</button><button class="small-button" type="button" data-action="toggleMaintenance" data-id="${rule.id}">${rule.enabled ? '停用' : '启用'}</button>`}<button class="small-button danger-button" type="button" data-action="deleteMaintenance" data-id="${rule.id}">删除</button></div>
+    </article>`;
+}
+
+function isKnownApiMaintenanceTemplate(template: unknown): template is Record<string, unknown> & { start_at: string; end_at: string; api_ranges: string[] } {
+    if (!template || typeof template !== 'object' || Array.isArray(template)) {
+        return false;
+    }
+    const value = template as Record<string, unknown>;
+    const keys = Object.keys(value).sort();
+    return keys.length === 3 && keys[0] === 'api_ranges' && keys[1] === 'end_at' && keys[2] === 'start_at'
+        && typeof value.start_at === 'string' && isValidMaintenanceDateTime(value.start_at)
+        && typeof value.end_at === 'string' && isValidMaintenanceDateTime(value.end_at)
+        && Array.isArray(value.api_ranges) && value.api_ranges.every(api => api === 'user_create' || api === 'admin_create');
+}
+
+function isValidMaintenanceDateTime(value: string): boolean {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00(?:\.0+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+        || !Number.isFinite(Date.parse(value))) {
+        return false;
+    }
+    const timezone = getMaintenanceOffset(value);
+    if (!timezone) {
+        return false;
+    }
+    const offset = timezone === '+00:00' ? 0 : (timezone.startsWith('-') ? -1 : 1)
+        * (Number(timezone.slice(1, 3)) * 60 + Number(timezone.slice(4, 6)));
+    return new Date(Date.parse(value) + offset * 60_000).toISOString().slice(0, 19) === value.slice(0, 19);
+}
+
+function formatMaintenanceBeijingTime(value: string): string {
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) ? new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ') : '无效时间';
+}
+
+function renderMaintenanceTemplateJson(template: unknown): string {
+    try {
+        return JSON.stringify(template, null, 2) ?? '(无模板)';
+    } catch {
+        return '(无模板)';
+    }
+}
+
+function getMaintenanceOffset(value: string): string | undefined {
+    const offset = value.endsWith('Z') ? '+00:00' : value.match(/[+-]\d{2}:\d{2}$/)?.[0];
+    if (!offset) {
+        return undefined;
+    }
+    const hours = Number(offset.slice(1, 3));
+    const minutes = Number(offset.slice(4, 6));
+    return hours <= 14 && minutes <= 59 && (hours !== 14 || minutes === 0) ? offset : undefined;
+}
+
+function maintenanceScopeLabel(scope: number): string {
+    return scope === 0 ? '普通用户' : scope === 1 ? '普通用户和白名单用户' : scope === 2 ? '所有用户' : `未知范围(${scope})`;
+}
+
+function maintenanceApiLabel(api: string): string {
+    return api === 'user_create' ? '用户创建 API' : api === 'admin_create' ? '管理员创建 API' : api;
+}
+
 function renderRenewSettingsForm(settings: AdminRenewSettingsState | undefined): string {
     const current = settings ?? { status: 'loading' as const };
     const hasValues = Number.isSafeInteger(current.renew_time) && (current.renew_time ?? 0) > 0
@@ -758,24 +934,28 @@ function renderSearchBox(placeholder: string, value = ''): string {
     </div>`;
 }
 
-function renderListControls(kind: 'images' | 'containers' | 'users', stateKey: string = kind, extraFilter: string = ''): string {
+function renderListControls(kind: 'images' | 'containers' | 'users' | 'maintenance', stateKey: string = kind, extraFilter: string = ''): string {
     const options: Array<[string, string]> = kind === 'images'
         ? [['name', '名称'], ['status', '状态'], ['size', '大小'], ['created', '创建时间']]
         : kind === 'containers'
             ? [['service_id', '服务 ID'], ['user_id', '用户 ID'], ['status', '状态'], ['created_at', '创建时间']]
-            : [['user_id', '用户 ID']];
-    const defaultSort = kind === 'containers' ? 'created_at' : options[0][0];
+            : kind === 'maintenance' ? [['id', 'ID']]
+                : [['user_id', '用户 ID']];
+    const defaultSort = kind === 'containers' ? 'created_at' : kind === 'maintenance' ? 'id' : options[0][0];
     const defaultDirection = kind === 'containers' ? 'desc' : 'asc';
     const statusOptions = kind === 'images'
         ? [['default', '默认镜像']]
+        : kind === 'maintenance'
+            ? [['enabled', '启用'], ['disabled', '停用']]
         : [['running', '运行中'], ['pending', '准备中'], ['stopped', '已停止'], ['failed', '已失败'], ['business_deleted', '业务删除'], ['unknown', '未知状态']];
     const sortOptions = options.map(([value, label]) => ({ value, label, selected: value === defaultSort }));
     const statusSelectOptions: SelectOption[] = [['all', '全部状态'], ...statusOptions].map(([value, label]) => ({ value, label }));
     return `<div class="list-controls" data-list-controls data-list-kind="${stateKey}" data-default-sort="${defaultSort}" data-default-sort-direction="${defaultDirection}">
-        <label class="control-inline"><span>排列依据</span>${renderStyledSelect('data-sort-select', sortOptions)}</label>
+        ${kind === 'maintenance' ? '' : `<label class="control-inline"><span>排列依据</span>${renderStyledSelect('data-sort-select', sortOptions)}</label>`}
         <div class="direction-control"><span>排序顺序</span><button class="small-button sort-toggle" type="button" data-sort-toggle><span data-sort-arrow aria-hidden="true">${defaultDirection === 'desc' ? '↓' : '↑'}</span><span data-sort-label>${defaultDirection === 'desc' ? '降序' : '升序'}</span></button></div>
+        ${kind === 'maintenance' ? extraFilter : ''}
         ${kind === 'users' ? '' : `<label class="control-inline"><span>状态过滤</span>${renderStyledSelect('data-status-filter', statusSelectOptions)}</label>`}
-        ${extraFilter}
+        ${kind === 'maintenance' ? '' : extraFilter}
         <label class="control-inline"><span>每页数目</span>${renderStyledSelect('data-page-size', [{ value: '10', label: '10' }, { value: '20', label: '20', selected: true }, { value: '50', label: '50' }])}</label>
         <div class="pagination"><button class="small-button" type="button" data-page-action="previous" disabled>上一页</button><span data-page-indicator>第 1/1 页 · 共 0 项</span><button class="small-button" type="button" data-page-action="next" disabled>下一页</button></div>
     </div>`;
@@ -1194,7 +1374,14 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 .select-option { width: 100%; min-height: 32px; padding: 0 9px; border: 0; border-radius: 7px; color: var(--select-foreground); background: var(--select-background); font-size: 12px; text-align: left; white-space: nowrap; }
 .select-option:hover, .select-option.selected { color: var(--select-selected-foreground); background: var(--select-selected-background); }
 .select-option:disabled { color: var(--muted); background: var(--select-background); cursor: not-allowed; }
+.maintenance-api-select { flex: 1 1 100%; min-width: 0; }
+.maintenance-api-fields { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.maintenance-api-select .select-menu { max-height: none; overflow: visible; }
+.maintenance-api-select .select-option { display: flex; align-items: center; gap: 9px; white-space: normal; }
+.maintenance-api-check { flex: 0 0 15px; width: 15px; height: 15px; border: 1px solid var(--select-border); border-radius: 4px; background: var(--surface); }
+.maintenance-api-select .select-option[aria-checked="true"] .maintenance-api-check { border-color: var(--select-focus); background: var(--select-focus); box-shadow: inset 0 0 0 3px var(--select-background); }
 .collapsible-card { overflow: hidden; }
+.maintenance-card.collapsible-card { overflow: visible; }
 .form-card.collapsible-card { overflow: visible; }
 .image-upload-card { width: 100%; margin-bottom: 14px; }
 .collapsible-card > summary { list-style: none; }
@@ -1222,6 +1409,29 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 .user-form-body { display: flex; align-items: end; gap: 12px; padding: 14px; border-top: 1px solid var(--outline); }
 .user-form-body label { flex: 1 1 240px; }
 .user-form-body .primary-button { flex: 0 0 auto; }
+.maintenance-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 13px 16px; padding: 18px; }
+.maintenance-form [data-maintenance-type-fields]:not([hidden]) { display: contents; }
+.maintenance-form .maintenance-type-field, .maintenance-form .maintenance-announcement-field, .maintenance-form .form-actions { grid-column: 1 / -1; }
+.maintenance-form label { min-width: 0; }
+.maintenance-form textarea { width: 100%; min-height: 72px; resize: vertical; padding: 8px 9px; border: 1px solid var(--outline); border-radius: 8px; color: var(--text); background: var(--surface); font: inherit; }
+.maintenance-form fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.maintenance-form fieldset legend { width: 100%; padding: 0; margin-bottom: 2px; color: var(--muted); }
+.maintenance-form .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.maintenance-row { display: grid; gap: 12px; }
+.maintenance-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; }
+.maintenance-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.maintenance-title strong { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.maintenance-status-enabled { border-color: var(--success); color: var(--success); background: color-mix(in srgb, var(--success) 12%, var(--surface-soft)); }
+.maintenance-status-disabled { border-color: var(--danger); color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--surface-soft)); }
+.maintenance-card-heading .row-actions { flex: 0 0 auto; }
+.maintenance-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; }
+.maintenance-details span { display: grid; gap: 3px; min-width: 0; padding: 8px 9px; border: 1px solid var(--outline); border-radius: 8px; background: var(--surface); overflow-wrap: anywhere; }
+.maintenance-details small { color: var(--muted); font-size: 10px; }
+.maintenance-details strong { min-width: 0; overflow-wrap: anywhere; font-size: 11px; font-weight: 500; }
+.maintenance-template { max-height: 220px; overflow: auto; margin: 0; padding: 10px; border: 1px solid var(--outline); border-radius: 8px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; }
+.maintenance-announcement { grid-column: 1 / -1; }
+.maintenance-announcement strong { white-space: pre-wrap; }
+.maintenance-row .row-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 7px; padding-top: 12px; border-top: 1px solid var(--outline); }
 .create-form-body { width: min(100%, 1000px); margin: 0 auto; padding: 17px 20px 20px; }
 .form-note { margin-bottom: 17px; color: var(--muted); }
 .form-row { display: grid; gap: 12px; margin-bottom: 13px; }
@@ -1360,6 +1570,8 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
     .page-header h1 { font-size: 23px; }
     .service-stats, .people-stats { grid-template-columns: 1fr; }
     .container-card-heading { flex-wrap: wrap; }
+    .maintenance-card-heading { flex-wrap: wrap; }
+    .maintenance-card-heading .row-actions { flex: 1 1 100%; justify-content: flex-start; }
     .container-heading-actions { flex: 1 1 100%; flex-wrap: wrap; }
     .collapsible-summary { align-items: flex-start; flex-wrap: wrap; padding: 13px 15px; }
     .collapsible-summary > span:not(.collapse-chevron) { flex: 1 1 100%; order: 3; }
@@ -1375,6 +1587,8 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
     .upload-actions-row { justify-content: flex-start; }
     .user-form-body { align-items: stretch; flex-direction: column; }
     .user-form-body .primary-button { align-self: flex-end; }
+    .maintenance-form, .maintenance-details { grid-template-columns: minmax(0, 1fr); }
+    .maintenance-announcement { grid-column: auto; }
     .user-list .resource-row { flex-wrap: wrap; }
     .whitelist-limit-controls { flex: 1 1 100%; }
     .whitelist-limit-input { flex: 1 1 auto; width: auto; }

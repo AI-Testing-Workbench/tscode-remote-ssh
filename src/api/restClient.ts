@@ -34,6 +34,9 @@ import {
     ImageDeleteRequest,
     ImageListResponse,
     ImageReferenceRequest,
+    MaintenanceCreateRequest,
+    MaintenanceResponse,
+    MaintenanceUpdateRequest,
     OrphanContainerDeleteRequest,
     OrphanContainerListResponse,
     RenewSettingsRequest,
@@ -218,6 +221,11 @@ export interface AdminRestApi {
     listAdminUsers(): Promise<UserIdsResponse>;
     deleteAdminUser(request: UserIdRequest): Promise<void>;
     getVolumeStatus(): Promise<VolumeStatusResponse>;
+    listMaintenance(): Promise<MaintenanceResponse[]>;
+    createMaintenance(request: MaintenanceCreateRequest): Promise<MaintenanceResponse>;
+    getMaintenance(id: number): Promise<MaintenanceResponse>;
+    updateMaintenance(id: number, request: MaintenanceUpdateRequest): Promise<MaintenanceResponse>;
+    deleteMaintenance(id: number): Promise<void>;
 }
 
 interface RequestOptions {
@@ -495,6 +503,18 @@ export class RestClient {
             getVolumeStatus: async () => normalizeVolumeStatus(await this.requestJson<unknown>('GET', '/volume/status', {
                 headers: this.adminOperatorHeaders(),
             })),
+            listMaintenance: () => this.requestJson<MaintenanceResponse[]>('GET', '/admin/maintenance'),
+            createMaintenance: request => this.requestJson<MaintenanceResponse>('POST', '/admin/maintenance', { jsonBody: request }),
+            getMaintenance: id => this.requestJson<MaintenanceResponse>('GET', this.servicePath('/admin/maintenance', String(id))),
+            updateMaintenance: (id, request) => this.requestJson<MaintenanceResponse>(
+                'POST',
+                this.servicePath('/admin/maintenance', String(id)),
+                { jsonBody: request },
+            ),
+            deleteMaintenance: id => this.requestNoContent(
+                'POST',
+                `${this.servicePath('/admin/maintenance', String(id))}/delete`,
+            ),
         };
     }
 
@@ -673,6 +693,18 @@ export class RestClient {
         }
 
         if (response.statusCode < 200 || response.statusCode >= 300) {
+            if (response.statusCode === 512
+                && isRecord(parsedBody)
+                && parsedBody.code === 'CL_MAINTENANCE') {
+                throw new RestClientError(
+                    'http',
+                    'CL_MAINTENANCE',
+                    typeof parsedBody.message === 'string' ? parsedBody.message : '',
+                    response.statusCode,
+                    undefined,
+                    request,
+                );
+            }
             const apiError = getApiError(parsedBody);
             if (response.statusCode === 408 || response.statusCode === 504) {
                 throw new RestClientError(
