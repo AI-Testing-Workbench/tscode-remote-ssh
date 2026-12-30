@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from './mocks/vscode';
 
-const { captureContainerSyncOptions, captureSidebarOptions } = vi.hoisted(() => ({
+const { captureContainerSyncOptions, captureSidebarOptions, createFromPrompt, refreshWaitingQueue } = vi.hoisted(() => ({
     captureContainerSyncOptions: vi.fn(),
     captureSidebarOptions: vi.fn(),
+    createFromPrompt: vi.fn(async () => undefined),
+    refreshWaitingQueue: vi.fn(async () => undefined),
 }));
 
 vi.mock('../src/authResolver', () => ({
@@ -76,9 +78,8 @@ vi.mock('../src/sidebarView', () => ({
             captureSidebarOptions(options);
         }
 
-        public createContainerFromPrompt(): Promise<void> {
-            return Promise.resolve();
-        }
+        public createContainerFromPrompt = createFromPrompt;
+        public refreshWaitingQueue = refreshWaitingQueue;
 
         public dispose(): void {
         }
@@ -122,6 +123,18 @@ describe('extension activation API', () => {
         expect((exports as unknown as Record<string, unknown>).admin).toBeUndefined();
         expect((exports as unknown as Record<string, unknown>).getContainerIds).toBeUndefined();
 
+        deactivate();
+    });
+
+    it('routes the remote indicator command and catalog refreshes to the sidebar queue flow', async () => {
+        await activate({ subscriptions: [] } as unknown as Parameters<typeof activate>[0]);
+        const commands = vscode.commands.registerCommand.mock.calls as unknown as [string, () => Promise<void>][];
+        const create = commands.find(([name]) => name === 'openremotessh.createContainer');
+        expect(create).toBeDefined();
+        await create?.[1]();
+        expect(createFromPrompt).toHaveBeenCalledOnce();
+        captureContainerSyncOptions.mock.calls[0][0].onCatalogRefresh('user-1', 'https://api.example.test');
+        expect(refreshWaitingQueue).toHaveBeenCalledWith({ userId: 'user-1', backendApiUrl: 'https://api.example.test' });
         deactivate();
     });
 

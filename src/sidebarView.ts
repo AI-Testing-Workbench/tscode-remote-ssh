@@ -25,8 +25,8 @@ import { getEffectiveRemoteUserName, getRemoteSettings, type RemoteSettings } fr
 import { WEBVIEW_SCRIPT } from './webviewScript';
 import { UserIdProvider } from './user';
 import { PUBLIC_EXTENSION_ID, type PublicUserContainerApi } from './api/publicApi';
-import { isContainerCreationTypeValue, type ContainerTypeValue, type ContainerCreationTypeValue, type SessionCountResponse, type UserContainerFileSummary } from './api/models';
-import { RestClient, type UserRestApi } from './api/restClient';
+import { isContainerCreationTypeValue, type ContainerTypeValue, type ContainerCreationTypeValue, type SessionCountResponse, type UserContainerFileSummary, type UserCreateContainerRequest } from './api/models';
+import { RestClient, RestClientError, type UserRestApi } from './api/restClient';
 import {
     isContainerCreationCancelled,
     showContainerCreationError,
@@ -145,6 +145,11 @@ interface SidebarViewContext {
 
 type SidebarPageMode = 'services' | 'files';
 
+interface QueueOwner {
+    userId: string;
+    backendApiUrl: string;
+}
+
 interface SidebarFileContainer extends UserContainerFileSummary {
     displayName: string;
 }
@@ -207,6 +212,8 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     private readonly deletedServicesDuringCreation = new Map<AbortController, Set<string>>();
     private readonly reconciliationTimers = new Map<string, { operationId: number; timer: ReturnType<typeof setTimeout> }>();
     private pageMode: SidebarPageMode = 'services';
+    private waitingQueue?: QueueOwner & { text: string };
+    private queueRead?: { owner?: QueueOwner };
     private containerFiles: SidebarFilesState = { status: 'idle', containers: [] };
     private containerFilesGeneration = 0;
     private containerFilesRequestGeneration = 0;
@@ -267,6 +274,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         }
 
         this.stopContainerFilesAutoRefresh();
+        this.clearWaitingQueue();
         const generation = ++this.viewGeneration;
         const pageGeneration = ++this.pageGeneration;
         this.pageMode = 'services';
@@ -333,6 +341,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                 }
             } else if (!webviewView.visible && this.webviewView === webviewView) {
                 this.stopContainerFilesAutoRefresh();
+                this.clearWaitingQueue();
             }
         });
 
@@ -408,6 +417,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         if (!this.isActiveView(context)) {
             return;
         }
+        this.clearWaitingQueue();
         const refreshedContext: SidebarViewContext = {
             webviewView: context.webviewView,
             generation: context.generation,
@@ -513,6 +523,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         this.pageReady = true;
         this.render();
         void this.checkAdmin(context);
+        void this.refreshWaitingQueue({ userId, backendApiUrl: settings.backendApiUrl });
     }
 
     private async checkAdmin(context?: SidebarViewContext): Promise<void> {
@@ -735,6 +746,13 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         }
 
         const action = message.command;
+        if (action === 'waitingQueueReady') {
+            // A new document may have missed a queue update while its script was loading.
+            if (this.pageMode === 'services' && this.waitingQueue) {
+                this.postWebviewMessage({ command: 'waitingQueue', text: this.waitingQueue.text, replay: true });
+            }
+            return;
+        }
         const serviceId = typeof message.serviceId === 'string' ? message.serviceId : undefined;
         const requestId = typeof message.requestId === 'string' ? message.requestId.trim() || undefined : undefined;
         const requestKey = requestId
@@ -820,6 +838,9 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
                 case 'create':
                     await this.createContainerFromPrompt(context);
                     return;
+                case 'cancelWaitingQueue':
+                    await this.cancelWaitingQueue(context);
+                    return;
                 case 'disconnect':
                     if (!this.cloudMode || !this.onDisconnect) {
                         throw new Error('当前模式不支持断开连接');
@@ -877,6 +898,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     }
 
     private async toggleContainerFiles(context: SidebarViewContext): Promise<void> {
+        this.clearWaitingQueue();
         this.pageMode = 'files';
         this.containerFilesGeneration++;
         await this.refreshContainerFiles(context);
@@ -889,6 +911,110 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         this.containerFilesGeneration++;
         this.containerFilesRequestGeneration++;
         this.render();
+        void this.refreshWaitingQueue();
+    }
+
+    private clearWaitingQueue(): void {
+        this.queueRead = undefined;
+        if (this.waitingQueue) {
+            this.waitingQueue = undefined;
+            this.postWebviewMessage({ command: 'waitingQueue', text: '' });
+        }
+    }
+
+    private async queueOwner(): Promise<QueueOwner> {
+        const userId = (await this.userIdProvider.getCurrentUserId()).trim();
+        const { backendApiUrl } = this.getSettings();
+        if (!userId || !backendApiUrl) {
+            throw new Error('未获取到当前用户或沙箱服务地址');
+        }
+        return { userId, backendApiUrl };
+    }
+
+    public async refreshWaitingQueue(owner?: QueueOwner): Promise<void> {
+        const context = this.getViewContext();
+        if (!context?.webviewView.visible || !this.pageReady || this.pageMode !== 'services' || this.cloudMode) {
+            return;
+        }
+        // Coalesce slow periodic reads. A mutation or page change always supersedes them.
+        if (owner && this.queueRead?.owner && sameQueueOwner(owner, this.queueRead.owner)) {
+            return;
+        }
+        const read = { owner };
+        this.queueRead = read;
+        const isCurrent = () => this.isCurrentPage(context) && this.queueRead === read;
+        try {
+            const target = owner ?? await this.queueOwner();
+            if (!isCurrent()) {
+                return;
+            }
+            read.owner = target;
+            if (this.waitingQueue && !sameQueueOwner(this.waitingQueue, target)) {
+                this.waitingQueue = undefined;
+                this.postWebviewMessage({ command: 'waitingQueue', text: '' });
+            }
+            const items = await this.userApiFactory(target.backendApiUrl).listWaitingQueue(target.userId);
+            if (!isCurrent()) {
+                return;
+            }
+            if (!Array.isArray(items) || !items.length || !items.every(item => typeof item?.service_id === 'string'
+                && item.service_id.trim() && Number.isSafeInteger(item.waiting_ahead) && item.waiting_ahead >= 0)) {
+                this.clearWaitingQueue();
+                return;
+            }
+            const current = await this.queueOwner();
+            if (!isCurrent()) {
+                return;
+            }
+            if (!sameQueueOwner(current, target)) {
+                this.clearWaitingQueue();
+                return;
+            }
+            const ahead = items.reduce((least, item) => Math.min(least, item.waiting_ahead), Infinity);
+            const text = items.length === 1
+                ? `已在排队等候创建云端沙箱，前方剩余 ${ahead} 个，请耐心等候`
+                : `已提交 ${items.length} 个排队等候请求，前方剩余 ${ahead} 个，请耐心等候`;
+            if (this.waitingQueue?.text !== text) {
+                this.waitingQueue = { ...target, text };
+                this.postWebviewMessage({ command: 'waitingQueue', text });
+            }
+        } catch {
+            // This optional request must never block or replace the service list.
+            if (isCurrent()) {
+                this.clearWaitingQueue();
+            }
+        } finally {
+            if (this.queueRead === read) {
+                this.queueRead = undefined;
+            }
+        }
+    }
+
+    private async cancelWaitingQueue(context: SidebarViewContext): Promise<void> {
+        const queue = this.waitingQueue;
+        if (!queue || this.pageMode !== 'services' || this.cloudMode || !this.isCurrentPage(context)) {
+            return;
+        }
+        const confirmation = await vscode.window.showInformationMessage('是否取消全部的排队请求？', { modal: true }, '确认');
+        if (confirmation !== '确认') {
+            return;
+        }
+        try {
+            const target = await this.queueOwner();
+            if (!this.isCurrentPage(context) || !this.waitingQueue) {
+                return;
+            }
+            if (!sameQueueOwner(queue, target) || !sameQueueOwner(this.waitingQueue, target)) {
+                void this.refreshWaitingQueue();
+                return;
+            }
+            await this.userApiFactory(target.backendApiUrl).deleteWaitingQueue({ user_id: target.userId, max_count: 1000 });
+            void this.refreshWaitingQueue();
+        } catch (error) {
+            if (this.isCurrentPage(context)) {
+                void vscode.window.showErrorMessage(`取消排队请求失败：${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
     }
 
     private async refreshContainerFiles(context: SidebarViewContext, reportRefreshFailure = true): Promise<void> {
@@ -1478,6 +1604,14 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         }
         const nameGiteeUser = rebuild?.giteeUser ?? normalizedGiteeUser;
         const nameGiteeRepository = rebuild?.giteeRepository ?? normalizedGiteeRepository;
+        const request = {
+            type: containerType,
+            ...(rebuild ? { from: rebuild.serviceId } : {}),
+            ...(normalizedGiteeUrl ? { gitee_url: normalizedGiteeUrl } : {}),
+            ...(normalizedGiteeUser ? { gitee_user: normalizedGiteeUser } : {}),
+            ...(normalizedGiteeRepository ? { gitee_repository: normalizedGiteeRepository } : {}),
+            ...(normalizedGiteeBranch ? { gitee_branch: normalizedGiteeBranch } : {}),
+        };
         const initializationController = new AbortController();
         this.initializationControllers.set(initializationController, context);
         const deletedServiceIds = new Set<string>();
@@ -1486,12 +1620,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
         const createdSuccessfully = await withContainerCreationProgress(async () => {
             const created = await this.publicApi.createContainer({
                 plugin_id: PUBLIC_EXTENSION_ID,
-                type: containerType,
-                ...(rebuild ? { from: rebuild.serviceId } : {}),
-                ...(normalizedGiteeUrl ? { gitee_url: normalizedGiteeUrl } : {}),
-                ...(normalizedGiteeUser ? { gitee_user: normalizedGiteeUser } : {}),
-                ...(normalizedGiteeRepository ? { gitee_repository: normalizedGiteeRepository } : {}),
-                ...(normalizedGiteeBranch ? { gitee_branch: normalizedGiteeBranch } : {}),
+                ...request,
             }, { initializationSignal: initializationController.signal });
             if (!this.isActiveView(context)) {
                 return false;
@@ -1564,9 +1693,55 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
             unregisterCreationCancellation?.();
             this.initializationControllers.delete(initializationController);
             this.deletedServicesDuringCreation.delete(initializationController);
+        }).catch(async (error: unknown) => {
+            if (!(error instanceof RestClientError) || error.kind !== 'http' || error.statusCode !== 409
+                || error.code !== 'container_global_limit_reached'
+                || error.request?.method !== 'POST' || error.request.path !== '/user/containers') {
+                throw error;
+            }
+            if (this.isActiveView(context)) {
+                await this.offerWaitingQueue(request, context);
+            }
+            return false;
         });
         if (createdSuccessfully && this.isActiveView(context)) {
             this.showCreateSuccess();
+        }
+    }
+
+    private async offerWaitingQueue(request: Omit<UserCreateContainerRequest, 'user_id'>, context?: SidebarViewContext): Promise<void> {
+        try {
+            const owner = await this.queueOwner();
+            if (!this.isActiveView(context)) {
+                return;
+            }
+            const confirmation = await vscode.window.showInformationMessage(
+                '',
+                {
+                    modal: true,
+                    detail: '当前云端沙箱数量已达到上限，是否加入排队等候？\n\n排队期间请勿重复创建云端沙箱，并保持工作台的运行。',
+                },
+                '确认',
+            );
+            if (confirmation !== '确认') {
+                return;
+            }
+            const current = await this.queueOwner();
+            if (!this.isActiveView(context) || this.cloudMode || !this.safeIsDisconnected()) {
+                return;
+            }
+            if (!sameQueueOwner(current, owner)) {
+                throw new Error('用户或沙箱服务地址已变化，请重新创建');
+            }
+            const result = await this.userApiFactory(owner.backendApiUrl).enqueueContainer({ ...request, user_id: owner.userId });
+            if (typeof result?.service_id !== 'string' || !result.service_id.trim()) {
+                throw new Error('响应中缺少有效的 service_id');
+            }
+            void this.refreshWaitingQueue();
+        } catch (error) {
+            if (this.isActiveView(context)) {
+                void vscode.window.showErrorMessage(`加入排队队列失败：${error instanceof Error ? error.message : String(error)}`);
+            }
         }
     }
 
@@ -1842,6 +2017,15 @@ function renderSidebarHtml(
                 ${renderSidebarToolbar(showAdmin, showCreate, containers.some(container => !container.remote && Boolean(container.expiresAt)), activeActions, 'services')}
             </header>
             ${renderSidebarSearch('services')}
+            <div class="queue-dock" data-queue-dock hidden>
+                <button type="button" class="queue-pill" data-queue-cancel title="双击取消全部的排队请求">
+                    <svg class="queue-clock" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M4 8a9 9 0 1 1-.5 7M3 3v5h5"/>
+                        <path d="M12 7v5l3 2"/>
+                    </svg>
+                    <span data-queue-text aria-live="polite" aria-atomic="true"></span>
+                </button>
+            </div>
             <section class="container-list">
                 ${cards}
                 ${containers.length ? renderSidebarEmptyState('没有找到符合搜索条件的云端沙箱', 'data-search-empty hidden') : ''}
@@ -2375,6 +2559,29 @@ function renderDocument(body: string): string {
         .search-close { width: 32px; min-height: 32px; display: grid; place-items: center; flex: 0 0 32px; padding: 0; border: 0; border-radius: 50%; color: var(--on-surface-variant); background: transparent; }
         .search-close:hover { border-color: transparent; color: var(--on-surface); background: var(--surface-container-high); }
         .search-close .icon { width: 16px; height: 16px; }
+        .queue-dock { position: sticky; top: 0; z-index: 2; padding: 3px 0 12px; background: var(--surface); }
+        .queue-pill {
+            display: flex; align-items: center; justify-content: flex-start; gap: 8px;
+            width: 100%; min-height: 38px; padding: 8px 16px; border-radius: 999px;
+            color: var(--on-surface); text-align: left; overflow-wrap: anywhere;
+            font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; line-height: 1.55;
+            background: linear-gradient(110deg, rgba(67, 136, 255, .15), rgba(25, 193, 166, .1)) padding-box,
+                linear-gradient(var(--surface), var(--surface)) padding-box,
+                linear-gradient(105deg, #508ef1, #3fbbaf) border-box;
+            transition: transform .16s ease;
+        }
+        .queue-pill:hover { border-color: var(--primary); transform: translateY(-1px); }
+        .queue-clock { flex: 0 0 18px; width: 18px; height: 18px; color: var(--primary); }
+        .queue-pill [data-queue-text] { min-width: 0; }
+        .vscode-light .queue-pill { background: linear-gradient(110deg, rgba(67, 136, 255, .12), rgba(25, 193, 166, .09)) padding-box, linear-gradient(var(--surface), var(--surface)) padding-box, linear-gradient(105deg, #235fca, #00846f) border-box; }
+        .vscode-high-contrast .queue-pill, .vscode-high-contrast-light .queue-pill { background: var(--surface); border-color: var(--vscode-contrastBorder, CanvasText); }
+        @media (forced-colors: active) { .queue-pill { border-color: ButtonText; background: ButtonFace; color: ButtonText; } }
+        @media (max-width: 255px) { .queue-pill { padding: 6px 10px; border-radius: 18px; gap: 5px; } }
+        @media (prefers-reduced-motion: no-preference) {
+            .queue-pill.queue-changed { animation: queue-arrive .26s ease-out; }
+            @keyframes queue-arrive { from { opacity: .55; transform: translateY(-3px); } }
+        }
+        @media (prefers-reduced-motion: reduce) { .queue-pill:hover { transform: none; } }
         .container-list { display: flex; flex-direction: column; gap: 12px; }
         .container-files-groups { display: grid; gap: 16px; }
         .container-files-group { display: grid; gap: 8px; min-width: 0; }
@@ -2618,6 +2825,10 @@ function getStatusLabel(container: SyncedContainer): string {
         default:
             return container.status || '未知';
     }
+}
+
+function sameQueueOwner(a: QueueOwner, b: QueueOwner): boolean {
+    return a.userId === b.userId && a.backendApiUrl === b.backendApiUrl;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -55,6 +55,11 @@ import {
     WhitelistUserCreateRequest,
     WhitelistUserLimitRequest,
     WhitelistUserResponse,
+    WaitingQueueAdminItem,
+    WaitingQueueCreateResponse,
+    WaitingQueueDeleteRequest,
+    WaitingQueueDeleteResponse,
+    WaitingQueueUserItem,
 } from './models';
 
 export const DEFAULT_REST_TIMEOUT_MS = 15_000;
@@ -163,6 +168,9 @@ export interface RestClientOptions {
 
 export interface UserRestApi {
     createContainer(request: CreateContainerRequest): Promise<CreateContainerResponse>;
+    enqueueContainer(request: CreateContainerRequest): Promise<WaitingQueueCreateResponse>;
+    listWaitingQueue(userId: string): Promise<WaitingQueueUserItem[]>;
+    deleteWaitingQueue(request: WaitingQueueDeleteRequest): Promise<WaitingQueueDeleteResponse>;
     getServiceIds(query: UserContainerQuery): Promise<ServiceIdsResponse>;
     getContainerFiles(userId: string): Promise<UserContainerFilesResponse>;
     getGiteeUrlHistory(request: UserIdRequest): Promise<GiteeUrlsResponse>;
@@ -187,6 +195,8 @@ export interface GitRestApi {
 }
 
 export interface AdminRestApi {
+    listWaitingQueue(): Promise<WaitingQueueAdminItem[]>;
+    deleteWaitingQueueItem(serviceId: string): Promise<void>;
     uploadImage(input: UploadImageRequest): Promise<void>;
     pushImage(request: ImageReferenceRequest): Promise<void>;
     listImages(): Promise<ImageListResponse>;
@@ -384,6 +394,16 @@ export class RestClient {
                 jsonBody: request,
                 timeoutMs: DEFAULT_LONG_RUNNING_TIMEOUT_MS,
             }),
+            enqueueContainer: request => this.requestJson<WaitingQueueCreateResponse>('POST', '/user/containers/queue', {
+                jsonBody: request,
+                timeoutMs: DEFAULT_LONG_RUNNING_TIMEOUT_MS,
+            }),
+            listWaitingQueue: userId => this.requestJson<WaitingQueueUserItem[]>('GET', '/user/containers/queue', {
+                query: { user_id: userId },
+            }),
+            deleteWaitingQueue: request => this.requestJson<WaitingQueueDeleteResponse>('POST', '/user/containers/queue/delete', {
+                jsonBody: request,
+            }),
             getServiceIds: query => this.requestJson<ServiceIdsResponse>('GET', '/user/containers', { query }),
             getContainerFiles: userId => this.requestJson<UserContainerFilesResponse>('GET', '/user/containers/files', {
                 query: { user_id: userId },
@@ -446,6 +466,10 @@ export class RestClient {
         };
 
         this.admin = {
+            listWaitingQueue: () => this.requestJson<WaitingQueueAdminItem[]>('GET', '/admin/containers/queue'),
+            deleteWaitingQueueItem: serviceId => this.requestNoContent('POST', '/admin/containers/queue/delete', {
+                jsonBody: { service_id: serviceId },
+            }),
             uploadImage: input => this.uploadImage(input),
             pushImage: request => this.requestNoContent('POST', '/admin/images/push', { jsonBody: request }),
             listImages: () => this.requestJson<ImageListResponse>('GET', '/admin/images'),

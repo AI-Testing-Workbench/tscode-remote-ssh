@@ -5,7 +5,7 @@ import { ContainerSyncResult, DEFAULT_CONTAINER_HOST_NAME, SyncedContainer } fro
 import { ContainerOperationRegistry } from '../src/containerOperations';
 import { createPublicUserContainerApi, PublicUserContainerApi } from '../src/api/publicApi';
 import type { ContainerTypeValue, UserContainerFileSummary } from '../src/api/models';
-import { UserRestApi } from '../src/api/restClient';
+import { RestClientError, UserRestApi } from '../src/api/restClient';
 import { SidebarSyncState, SidebarViewProvider } from '../src/sidebarView';
 import { WEBVIEW_SCRIPT } from '../src/webviewScript';
 import { ContainerInitializationError } from '../src/containerInitializationPoller';
@@ -461,6 +461,205 @@ describe('SidebarViewProvider', () => {
         await flushMessages();
         expect(vscode.env.clipboard.writeText).toHaveBeenCalledWith('file-active');
         expect(vscode.window.showInformationMessage).not.toHaveBeenCalledWith('云端沙箱标识码已复制，请按需联系支持人员获取帮助');
+    });
+
+    it('offers queueing to the status-bar command without a resolved sidebar', async () => {
+        const userApi = createUserApi(false);
+        vi.mocked(userApi.createContainer).mockRejectedValue(globalLimitError());
+        const config = createConfig();
+        const initializationPoller = { initialize: vi.fn() };
+        const publicApi = createPublicUserContainerApi({
+            userIdProvider: { getCurrentUserId: async () => 'user-1' },
+            getSettings: () => settings('https://api.example.test'),
+            userApiFactory: () => userApi,
+            initializationPoller,
+        });
+        const inputs = ['https://gitee.com/alice/demo.git', 'develop'];
+        const provider = createProvider({ userApi, publicApi, config, showInputBox: async () => inputs.shift() });
+        vscode.window.showInformationMessage.mockResolvedValue('确认' as never);
+
+        await provider.createContainerFromPrompt();
+
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledExactlyOnceWith(
+            '',
+            {
+                modal: true,
+                detail: '当前云端沙箱数量已达到上限，是否加入排队等候？\n\n排队期间请勿重复创建云端沙箱，并保持工作台的运行。',
+            },
+            '确认',
+        );
+        const request = vi.mocked(userApi.createContainer).mock.calls[0][0];
+        expect(request).toMatchObject({ user_id: 'user-1', type: 'testagent_cloud', gitee_repository: 'demo', gitee_branch: 'develop' });
+        expect(userApi.enqueueContainer).toHaveBeenCalledExactlyOnceWith(request);
+        expect(initializationPoller.initialize).not.toHaveBeenCalled();
+        expect(config.write).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
+    it('offers queueing for a rebuild with just type, from and user ID, then refreshes the queue', async () => {
+        const userApi = createUserApi(false);
+        vi.mocked(userApi.getContainerFiles).mockResolvedValue({ containers: [fileContainer('old', { type: 'autotest_cloud', status: 'expired' })] });
+        vi.mocked(userApi.enqueueContainer).mockImplementation(async () => {
+            vi.mocked(userApi.listWaitingQueue).mockResolvedValue([{ service_id: 'queued', waiting_ahead: 0 }]);
+            return { service_id: 'queued' };
+        });
+        const publicApi = createPublicApi();
+        vi.mocked(publicApi.createContainer).mockRejectedValue(globalLimitError());
+        const view = createWebviewView();
+        const config = createConfig();
+        const provider = createProvider({ userApi, publicApi, config });
+        vscode.window.showInformationMessage.mockResolvedValue('确认' as never);
+        await provider.resolveWebviewView(view as never);
+        view.fireMessage({ command: 'toggleContainerFiles' });
+        await flushMessages();
+        view.fireMessage({ command: 'rebuildExpiredContainer', serviceId: 'old' });
+        await flushMessages();
+
+        expect(userApi.enqueueContainer).toHaveBeenCalledExactlyOnceWith({ user_id: 'user-1', type: 'autotest_cloud', from: 'old' });
+        expect(view.webview.postMessage).toHaveBeenCalledWith({ command: 'waitingQueue', text: '已在排队等候创建云端沙箱，前方剩余 0 个，请耐心等候' });
+        expect(config.write).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledTimes(2);
+    });
+
+    it('silently dismisses the queue offer and reports enqueue errors only as non-modal notifications', async () => {
+        const userApi = createUserApi(false);
+        const publicApi = createPublicApi();
+        vi.mocked(publicApi.createContainer).mockRejectedValue(globalLimitError());
+        vi.mocked(userApi.enqueueContainer).mockRejectedValue(new Error('排队队列已达上限'));
+        const provider = createProvider({ userApi, publicApi, showQuickPick: async items => items.find(item => item.type === 'no') ?? items[0] });
+        const view = createWebviewView();
+        await provider.resolveWebviewView(view as never);
+        view.fireMessage({ command: 'create' });
+        await flushMessages();
+        expect(userApi.enqueueContainer).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+        vscode.window.showInformationMessage.mockResolvedValue('确认' as never);
+        view.fireMessage({ command: 'create' });
+        await flushMessages();
+        expect(userApi.enqueueContainer).toHaveBeenCalledExactlyOnceWith({ user_id: 'user-1', type: 'testagent_cloud' });
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledExactlyOnceWith('加入排队队列失败：排队队列已达上限');
+    });
+
+    it.each([
+        ['container_personal_limit_reached', 409, '/user/containers'],
+        ['container_mode_limit_reached', 409, '/user/containers'],
+        ['limit_reached', 409, '/user/containers'],
+        ['container_global_limit_reached', 400, '/user/containers'],
+        ['container_global_limit_reached', 409, '/user/containers/queue'],
+    ] as const)('keeps the normal error for %s %i %s', async (code, status, path) => {
+        const publicApi = createPublicApi();
+        vi.mocked(publicApi.createContainer).mockRejectedValue(new RestClientError('http', code, '已达到上限', status, undefined, { method: 'POST', path }));
+        const provider = createProvider({ publicApi, showQuickPick: selectDefaultImageWithoutGitee() });
+        await provider.createContainerFromPrompt();
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('已达到上限'), { modal: true }, '复制');
+    });
+
+    it('refreshes the queue independently, ignores stale results and hides it on failures or malformed responses', async () => {
+        const userApi = createUserApi(false);
+        let resolveSlow!: (items: { service_id: string; waiting_ahead: number }[]) => void;
+        const list = vi.mocked(userApi.listWaitingQueue);
+        list.mockImplementationOnce(() => new Promise(resolve => { resolveSlow = resolve; }));
+        const provider = createProvider({ userApi });
+        const view = createWebviewView();
+        await provider.resolveWebviewView(view as never);
+        await flushMessages();
+        const html = view.webview.html;
+        expect(html).toContain('data-empty-state');
+        expect(html).toMatch(/data-search-panel[\s\S]*data-queue-dock hidden[\s\S]*title="双击取消全部的排队请求"[\s\S]*<section class="container-list">/);
+        expect(html).toContain('.queue-dock { position: sticky;');
+        expect(html).toMatch(/prefers-reduced-motion: no-preference[\s\S]*animation: queue-arrive \.26s ease-out;/);
+        expect(list).toHaveBeenCalledExactlyOnceWith('user-1');
+        await provider.refreshWaitingQueue({ userId: 'user-1', backendApiUrl: 'https://api.example.test' });
+        expect(list).toHaveBeenCalledOnce();
+        list.mockResolvedValue([{ service_id: 'b', waiting_ahead: 4 }, { service_id: 'a', waiting_ahead: 1 }]);
+        await provider.refreshWaitingQueue();
+        resolveSlow([]);
+        await flushMessages();
+        const text = '已提交 2 个排队等候请求，前方剩余 1 个，请耐心等候';
+        expect(view.webview.postMessage).toHaveBeenCalledExactlyOnceWith({ command: 'waitingQueue', text });
+        await provider.refreshWaitingQueue();
+        expect(view.webview.postMessage).toHaveBeenCalledOnce();
+        view.fireMessage({ command: 'waitingQueueReady' });
+        expect(view.webview.postMessage).toHaveBeenLastCalledWith({ command: 'waitingQueue', text, replay: true });
+        list.mockRejectedValueOnce(new Error('timeout'));
+        await provider.refreshWaitingQueue();
+        expect(view.webview.postMessage).toHaveBeenLastCalledWith({ command: 'waitingQueue', text: '' });
+        await provider.refreshWaitingQueue();
+        list.mockResolvedValueOnce([{ service_id: 'bad', waiting_ahead: -1 }]);
+        await provider.refreshWaitingQueue();
+        expect(view.webview.postMessage).toHaveBeenLastCalledWith({ command: 'waitingQueue', text: '' });
+        expect(view.webview.html).toBe(html);
+        expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
+    it('discards queue results on account changes and disposal, and skips queries on the file page', async () => {
+        const userApi = createUserApi(false);
+        const list = vi.mocked(userApi.listWaitingQueue);
+        list.mockResolvedValue([{ service_id: 'q', waiting_ahead: 3 }]);
+        let userId = 'user-1';
+        const provider = createProvider({ userApi, userIdProvider: { getCurrentUserId: async () => userId } });
+        const view = createWebviewView();
+        await provider.resolveWebviewView(view as never);
+        await flushMessages();
+        expect(view.webview.postMessage).toHaveBeenCalledWith({ command: 'waitingQueue', text: '已在排队等候创建云端沙箱，前方剩余 3 个，请耐心等候' });
+        userId = 'user-2';
+        await provider.refreshWaitingQueue({ userId: 'user-1', backendApiUrl: 'https://api.example.test' });
+        expect(view.webview.postMessage).toHaveBeenLastCalledWith({ command: 'waitingQueue', text: '' });
+        view.fireMessage({ command: 'toggleContainerFiles' });
+        await flushMessages();
+        await provider.refreshWaitingQueue();
+        expect(list).toHaveBeenCalledTimes(2);
+        expect(view.webview.html).not.toContain('data-queue-dock hidden');
+        view.fireMessage({ command: 'returnToServices' });
+        await flushMessages();
+        expect(list).toHaveBeenLastCalledWith('user-2');
+        view.webview.postMessage.mockClear();
+        const pending = provider.refreshWaitingQueue({ userId, backendApiUrl: 'https://api.example.test' });
+        view.dispose();
+        await pending;
+        expect(view.webview.postMessage).not.toHaveBeenCalled();
+    });
+
+    it('keeps cancellation errors non-modal and never cancels for a different user', async () => {
+        const userApi = createUserApi(false);
+        vi.mocked(userApi.listWaitingQueue).mockResolvedValue([{ service_id: 'first', waiting_ahead: 1 }]);
+        vi.mocked(userApi.deleteWaitingQueue).mockRejectedValue(new Error('网络异常'));
+        let userId = 'user-1';
+        const provider = createProvider({ userApi, userIdProvider: { getCurrentUserId: async () => userId } });
+        const view = createWebviewView();
+        await provider.resolveWebviewView(view as never);
+        await flushMessages();
+        vscode.window.showInformationMessage.mockResolvedValue('确认' as never);
+        view.fireMessage({ command: 'cancelWaitingQueue' });
+        await flushMessages();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledExactlyOnceWith('取消排队请求失败：网络异常');
+        view.fireMessage({ command: 'cancelWaitingQueue' });
+        userId = 'user-2';
+        await flushMessages();
+        expect(userApi.deleteWaitingQueue).toHaveBeenCalledExactlyOnceWith({ user_id: 'user-1', max_count: 1000 });
+    });
+
+    it('confirms a single cancellation for all entries, ignores duplicates, and refreshes after deletion', async () => {
+        const userApi = createUserApi(false);
+        vi.mocked(userApi.listWaitingQueue).mockResolvedValueOnce([{ service_id: 'first', waiting_ahead: 4 }]);
+        const provider = createProvider({ userApi });
+        const view = createWebviewView();
+        await provider.resolveWebviewView(view as never);
+        await flushMessages();
+        view.fireMessage({ command: 'cancelWaitingQueue' });
+        await flushMessages();
+        expect(userApi.deleteWaitingQueue).not.toHaveBeenCalled();
+        vscode.window.showInformationMessage.mockResolvedValue('确认' as never);
+        view.fireMessage({ command: 'cancelWaitingQueue', requestId: '1' });
+        view.fireMessage({ command: 'cancelWaitingQueue', requestId: '2' });
+        await flushMessages();
+        expect(vscode.window.showInformationMessage).toHaveBeenCalledTimes(2);
+        expect(vscode.window.showInformationMessage).toHaveBeenLastCalledWith('是否取消全部的排队请求？', { modal: true }, '确认');
+        expect(userApi.deleteWaitingQueue).toHaveBeenCalledExactlyOnceWith({ user_id: 'user-1', max_count: 1000 });
+        expect(userApi.listWaitingQueue).toHaveBeenCalledTimes(2);
+        expect(view.webview.postMessage).toHaveBeenCalledWith({ command: 'waitingQueue', text: '' });
     });
 
     it('rebuilds an expired C104 record through the public API after confirmation and returns to services first', async () => {
@@ -2654,6 +2853,46 @@ describe('SidebarViewProvider', () => {
 });
 
 describe('Webview script', () => {
+    it('patches only the queue pill, animates changes once and ignores single clicks', () => {
+        const dock = createScriptElement({ hidden: '' });
+        const pill = createScriptElement({});
+        const label = createScriptElement({});
+        const elements = new Map([['[data-queue-dock]', dock], ['[data-queue-cancel]', pill], ['[data-queue-text]', label]]);
+        const postMessage = vi.fn();
+        let receive!: (event: { data: unknown }) => void;
+        new Script(WEBVIEW_SCRIPT).runInNewContext({
+            acquireVsCodeApi: () => ({ postMessage }),
+            document: { querySelector: (key: string) => elements.get(key), querySelectorAll: () => [] },
+            window: { addEventListener: (type: string, listener: typeof receive) => {
+                if (type === 'message') {
+                    receive = listener;
+                }
+            } },
+        });
+        expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ command: 'waitingQueueReady' }));
+        postMessage.mockClear();
+        const data = { command: 'waitingQueue', text: '已在排队等候创建云端沙箱，前方剩余 2 个，请耐心等候' };
+        receive({ data });
+        expect(dock.hidden).toBe(false);
+        expect(label.textContent).toBe(data.text);
+        expect(pill.classList.contains('queue-changed')).toBe(true);
+        pill.fire('animationend', { target: pill });
+        receive({ data });
+        expect(pill.classList.contains('queue-changed')).toBe(false);
+        pill.fire('click', { target: pill, detail: 1 });
+        expect(postMessage).not.toHaveBeenCalled();
+        pill.fire('dblclick', { target: pill });
+        expect(postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: 'cancelWaitingQueue' }));
+        pill.fire('click', { target: pill, detail: 0 });
+        expect(postMessage).toHaveBeenCalledTimes(2);
+        receive({ data: { command: 'waitingQueue', text: '' } });
+        expect(dock.hidden).toBe(true);
+        pill.fire('dblclick', { target: pill });
+        expect(postMessage).toHaveBeenCalledTimes(2);
+        receive({ data: { ...data, replay: true } });
+        expect(pill.classList.contains('queue-changed')).toBe(false);
+    });
+
     it('is valid JavaScript without host-side DOM type annotations', () => {
         expect(() => new Script(WEBVIEW_SCRIPT)).not.toThrow();
         expect(WEBVIEW_SCRIPT).not.toContain('MouseEvent');
@@ -3147,7 +3386,7 @@ interface ScriptElement {
         contains(value: string): boolean;
         remove(value: string): void;
     };
-    fire(type: string, event: { target: ScriptElement }): void;
+    fire(type: string, event: { target: ScriptElement; detail?: number }): void;
     getAttribute(name: string): string | null;
     hasAttribute(name: string): boolean;
     querySelector(selector: string): ScriptElement | undefined;
@@ -3253,8 +3492,16 @@ interface ProviderTestOptions {
     view: ReturnType<typeof createWebviewView>;
 }
 
+function globalLimitError(): RestClientError {
+    return new RestClientError('http', 'container_global_limit_reached', '已达到上限', 409, undefined,
+        { method: 'POST', path: '/user/containers' });
+}
+
 function createUserApi(admin: boolean): UserRestApi {
     return {
+        enqueueContainer: vi.fn(async () => ({ service_id: 'queued' })),
+        listWaitingQueue: vi.fn(async () => []),
+        deleteWaitingQueue: vi.fn(async () => ({ deleted_count: 1 })),
         createContainer: vi.fn(async () => ({
             container_id: 'physical-service-1',
             service_id: 'service-1',

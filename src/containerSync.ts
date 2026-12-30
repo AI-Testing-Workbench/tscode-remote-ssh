@@ -56,6 +56,7 @@ export interface ContainerSyncOptions {
     userApiFactory?: (baseUrl: string) => UserRestApi;
     getSettings?: () => RemoteSettings;
     now?: () => Date;
+    onCatalogRefresh?: (userId: string, backendApiUrl: string) => void;
     onSync?: (result: ContainerSyncResult) => void;
     onSessionCountUpdate?: (serviceId: string, count: SessionCountResponse | undefined) => void;
     onInvalidEndpoint?: (endpoint: InvalidContainerEndpoint) => void;
@@ -159,6 +160,7 @@ export class ContainerSync {
     private readonly userApiFactory: ((baseUrl: string) => UserRestApi) | undefined;
     private readonly getSettings: () => RemoteSettings;
     private readonly now: () => Date;
+    private readonly onCatalogRefresh: ContainerSyncOptions['onCatalogRefresh'];
     private readonly onSync: ((result: ContainerSyncResult) => void) | undefined;
     private readonly onSessionCountUpdate: ContainerSyncOptions['onSessionCountUpdate'];
     private readonly onInvalidEndpoint: ((endpoint: InvalidContainerEndpoint) => void) | undefined;
@@ -189,6 +191,7 @@ export class ContainerSync {
         this.userApiFactory = options.userApiFactory;
         this.getSettings = options.getSettings ?? getRemoteSettings;
         this.now = options.now ?? (() => new Date());
+        this.onCatalogRefresh = options.onCatalogRefresh;
         this.onSync = options.onSync;
         this.onSessionCountUpdate = options.onSessionCountUpdate;
         this.onInvalidEndpoint = options.onInvalidEndpoint;
@@ -420,6 +423,12 @@ export class ContainerSync {
             return this.resultWithError(toSyncError(error, 'api_error', '云端沙箱 服务同步 API 未配置'));
         }
         this.currentSyncUserApi = userApi;
+        // Notify once per actual catalog fetch, not per local snapshot or session count update.
+        try {
+            this.onCatalogRefresh?.(userId, settings.backendApiUrl);
+        } catch {
+            // An optional sidebar refresh must not interrupt catalog synchronization.
+        }
 
         let catalog: { remoteIds: string[]; remoteStatuses: Map<string, RemoteStatusResult> };
         try {

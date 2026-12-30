@@ -87,6 +87,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<TestAg
         userIdProvider,
         userApiFactory,
         operationRegistry,
+        onCatalogRefresh: (userId, backendApiUrl) => { void sidebarView.refreshWaitingQueue({ userId, backendApiUrl }); },
         onSync: result => sidebarSyncState.update(result),
         onSessionCountUpdate: (serviceId, count) => sidebarSyncState.updateSessionCount(serviceId, count),
         onInvalidEndpoint: ({ serviceId, endpoint }) => {

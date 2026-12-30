@@ -318,9 +318,31 @@ document.querySelectorAll('.container-card[data-service-id]').forEach(containerC
         post('connect', serviceId, connectButton);
     });
 });
+const queueDock = document.querySelector?.('[data-queue-dock]');
+const queueButton = document.querySelector?.('[data-queue-cancel]');
+const queueText = document.querySelector?.('[data-queue-text]');
+if (queueDock && queueButton) {
+    const cancelQueue = () => {
+        if (!queueDock.hidden) post('cancelWaitingQueue');
+    };
+    queueButton.addEventListener('dblclick', cancelQueue);
+    // Native keyboard and assistive activations have no pointer clicks.
+    queueButton.addEventListener('click', event => { if (event.detail === 0) cancelQueue(); });
+    queueButton.addEventListener('animationend', () => queueButton.classList.remove('queue-changed'));
+}
 window.addEventListener('message', event => {
     const message = event.data;
     if (!message || typeof message !== 'object') return;
+    if (message.command === 'waitingQueue' && queueDock && queueText && queueButton) {
+        const text = typeof message.text === 'string' ? message.text : '';
+        if (text === queueText.textContent) return;
+        queueText.textContent = text;
+        queueButton.setAttribute('aria-label', text + '，取消排队');
+        queueDock.hidden = !text;
+        if (text && !message.replay) queueButton.classList.add('queue-changed');
+        else queueButton.classList.remove('queue-changed');
+        return;
+    }
     if (message.command === 'operationComplete') {
         if (message.outcome === 'busy') return;
         document.querySelectorAll('[data-action]').forEach(actionButton => {
@@ -339,4 +361,5 @@ window.addEventListener('message', event => {
         return;
     }
 });
+if (queueDock) post('waitingQueueReady');
 `;

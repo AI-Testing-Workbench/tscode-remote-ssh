@@ -17,6 +17,7 @@ import {
     HistoryRecordResponse,
     MaintenanceCreateRequest,
     MaintenanceResponse,
+    WaitingQueueAdminItem,
     WhitelistUserCreateRequest,
     WhitelistUserLimitRequest,
 } from './api/models';
@@ -167,6 +168,7 @@ export class AdminPanel implements vscode.Disposable {
     private maintenanceRequestGeneration = 0;
     private maintenanceRequestInFlight = false;
     private maintenanceRefreshRequested = false;
+    private waitingQueueRequestGeneration = 0;
     private disposed = false;
     private state: AdminPanelState = createInitialState();
 
@@ -359,6 +361,13 @@ export class AdminPanel implements vscode.Disposable {
             case 'retryMaintenance':
                 if (this.state.status === 'ready' && this.state.activeTab === 'maintenance') {
                     await this.loadMaintenance(panel, generation, undefined, true);
+                }
+                return;
+            case 'retryWaitingQueue':
+                try {
+                    await this.loadWaitingQueue(panel, generation);
+                } finally {
+                    this.completeOperation(panel, generation, message.command, requestId);
                 }
                 return;
             case 'retryVolume':
@@ -649,6 +658,9 @@ export class AdminPanel implements vscode.Disposable {
                 if (this.state.activeTab === 'maintenance' && this.isActive(panel, generation)) {
                     await this.loadMaintenance(panel, generation, adminApi, true);
                 }
+                if (this.state.activeTab === 'waitingQueue' && this.isActive(panel, generation)) {
+                    await this.loadWaitingQueue(panel, generation, adminApi);
+                }
             } catch (error) {
                 logAdminError(this.logger, '管理员面板数据刷新失败', error, { error });
                 if ((showLoading || allowDuringOperation) && this.isActive(panel, generation)) {
@@ -911,6 +923,28 @@ export class AdminPanel implements vscode.Disposable {
             case 'deleteAdminUser':
                 await adminApi.deleteAdminUser({ user_id: requireText(message.userId, '用户 ID 不能为空') });
                 return true;
+            case 'deleteWaitingQueueItem': {
+                if (this.state.status !== 'ready' || this.state.activeTab !== 'waitingQueue') {
+                    return false;
+                }
+                const item = this.state.waitingQueue?.items.find(entry => entry.service_id === message.serviceId);
+                if (!item || !await confirmAction(`确认删除用户 ${item.user_id} 的排队请求？`, '删除')
+                    || !this.isActive(panel, generation)) {
+                    return false;
+                }
+                try {
+                    const current = this.state.waitingQueue?.items.find(entry => entry.service_id === item.service_id);
+                    if (current?.user_id === item.user_id) {
+                        await adminApi.deleteWaitingQueueItem(item.service_id);
+                    }
+                } catch (error) {
+                    if (this.isActive(panel, generation)) {
+                        void vscode.window.showErrorMessage(getErrorMessage(error));
+                    }
+                }
+                await this.loadWaitingQueue(panel, generation, adminApi);
+                return false;
+            }
             case 'createMaintenance': {
                 const handler = getMaintenanceHostHandler(message.type);
                 if (!handler) {
@@ -1296,6 +1330,10 @@ export class AdminPanel implements vscode.Disposable {
         if (previousTab === 'dataPivot' && value !== 'dataPivot') {
             this.historyCalculationGeneration++;
         }
+        if (previousTab === 'waitingQueue') {
+            this.waitingQueueRequestGeneration++;
+            this.state.waitingQueue = { status: 'idle', items: [] };
+        }
         if (value === 'volume') {
             this.clearRefreshTimer();
         }
@@ -1333,6 +1371,53 @@ export class AdminPanel implements vscode.Disposable {
         if (value === 'maintenance' && previousTab !== 'maintenance') {
             void this.loadMaintenance(panel, generation, checkedAdminApi);
         }
+        if (value === 'waitingQueue' && previousTab !== 'waitingQueue') {
+            void this.loadWaitingQueue(panel, generation, checkedAdminApi);
+        }
+    }
+
+    private async loadWaitingQueue(
+        panel: vscode.WebviewPanel,
+        generation: number,
+        checkedAdminApi?: AdminRestApi,
+    ): Promise<void> {
+        const active = () => this.isActive(panel, generation) && this.state.status === 'ready' && this.state.activeTab === 'waitingQueue';
+        if (!active()) {
+            return;
+        }
+        const requestGeneration = ++this.waitingQueueRequestGeneration;
+        const isCurrent = () => active() && requestGeneration === this.waitingQueueRequestGeneration;
+        const current = this.state.waitingQueue;
+        if (current?.status === 'error' && !current.items.length) {
+            this.state.waitingQueue = { status: 'loading', items: [] };
+            this.postAdminUpdate(panel, generation);
+        }
+        try {
+            const adminApi = checkedAdminApi ?? await this.authorize(panel, generation, false);
+            if (!isCurrent()) {
+                return;
+            }
+            if (!adminApi) {
+                throw new AdminAccessDeniedError('管理员访问校验失败，无法读取排队队列');
+            }
+            const items = await adminApi.listWaitingQueue();
+            if (!isCurrent()) {
+                return;
+            }
+            if (!Array.isArray(items) || !items.every(isWaitingQueueAdminItem)) {
+                throw new Error('排队队列响应格式无效');
+            }
+            if (current?.status === 'ready' && JSON.stringify(current.items) === JSON.stringify(items)) {
+                return;
+            }
+            this.state.waitingQueue = { status: 'ready', items };
+        } catch (error) {
+            if (!isCurrent()) {
+                return;
+            }
+            this.state.waitingQueue = { status: 'error', items: current?.items ?? [], error: getErrorMessage(error) };
+        }
+        this.postAdminUpdate(panel, generation);
     }
 
     private async loadMaintenance(
@@ -2108,6 +2193,7 @@ const ADMIN_ACTIONS = new Set([
     'deleteWhitelistUser',
     'addAdminUser',
     'deleteAdminUser',
+    'deleteWaitingQueueItem',
     'createMaintenance',
     'updateMaintenance',
     'toggleMaintenance',
@@ -2132,6 +2218,7 @@ function createInitialState(): AdminPanelState {
         volume: { status: 'idle' },
         dataPivot: createInitialDataPivotState(),
         maintenance: { status: 'idle', rules: [] },
+        waitingQueue: { status: 'idle', items: [] },
     };
 }
 
@@ -2758,7 +2845,13 @@ function isBlank(value: unknown): boolean {
 
 function isAdminTab(value: unknown): value is AdminTab {
     return value === 'images' || value === 'containers' || value === 'volume' || value === 'whitelist'
-        || value === 'adminUsers' || value === 'maintenance' || value === 'dataPivot';
+        || value === 'adminUsers' || value === 'waitingQueue' || value === 'maintenance' || value === 'dataPivot';
+}
+
+function isWaitingQueueAdminItem(value: unknown): value is WaitingQueueAdminItem {
+    return isRecord(value) && typeof value.user_id === 'string' && !!value.user_id.trim()
+        && typeof value.service_id === 'string' && !!value.service_id.trim()
+        && typeof value.processing === 'boolean';
 }
 
 function isValidDataPivotSelection(value: unknown): value is DataPivotSelection {

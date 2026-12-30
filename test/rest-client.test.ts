@@ -39,6 +39,58 @@ describe('RestClient', () => {
         vi.restoreAllMocks();
     });
 
+    it('implements the user and administrator waiting queue REST contracts', async () => {
+        const responses = [
+            jsonResponse(200, { service_id: 'service-1' }),
+            jsonResponse(200, [{ service_id: 'service-1', waiting_ahead: 2 }]),
+            jsonResponse(200, { deleted_count: 1 }),
+            jsonResponse(200, [{ user_id: 'user-1', service_id: 'service-2', processing: true }]),
+            { statusCode: 204, body: Buffer.alloc(0) },
+        ];
+        const requests: RestHttpRequest[] = [];
+        const transport = vi.fn(async (request: RestHttpRequest): Promise<RestHttpResponse> => {
+            requests.push(request);
+            return responses.shift()!;
+        });
+        const client = new RestClient('https://api.example.test/v1', { transport, operatorUserId: 'admin-1' });
+
+        await expect(client.user.enqueueContainer({ user_id: 'user-1', from: 'source-1' }))
+            .resolves.toEqual({ service_id: 'service-1' });
+        await expect(client.user.listWaitingQueue('user &/1'))
+            .resolves.toEqual([{ service_id: 'service-1', waiting_ahead: 2 }]);
+        await expect(client.user.deleteWaitingQueue({ user_id: 'user-1', max_count: 3 }))
+            .resolves.toEqual({ deleted_count: 1 });
+        await expect(client.admin.listWaitingQueue())
+            .resolves.toEqual([{ user_id: 'user-1', service_id: 'service-2', processing: true }]);
+        await expect(client.admin.deleteWaitingQueueItem('service-2')).resolves.toBeUndefined();
+
+        expect(requests.map(request => `${request.method} ${request.url.pathname}`)).toEqual([
+            'POST /v1/user/containers/queue',
+            'GET /v1/user/containers/queue',
+            'POST /v1/user/containers/queue/delete',
+            'GET /v1/admin/containers/queue',
+            'POST /v1/admin/containers/queue/delete',
+        ]);
+        expect(requests[1].url.search).toBe(`?${new URLSearchParams({ user_id: 'user &/1' })}`);
+        expect(readJsonBody(requests[0])).toEqual({ user_id: 'user-1', from: 'source-1' });
+        expect(readJsonBody(requests[2])).toEqual({ user_id: 'user-1', max_count: 3 });
+        expect(readJsonBody(requests[4])).toEqual({ service_id: 'service-2' });
+        expect(requests.slice(0, 3).every(request => request.headers[ADMIN_OPERATOR_USER_ID_HEADER] === undefined)).toBe(true);
+        expect(requests.slice(3).every(request => request.headers[ADMIN_OPERATOR_USER_ID_HEADER] === 'admin-1')).toBe(true);
+    });
+
+    it('propagates waiting queue business errors using the standard REST error contract', async () => {
+        const { transport } = createTransport(jsonResponse(409, { code: 'queue_full', message: 'Queue is full' }));
+        const client = new RestClient('https://api.example.test', { transport });
+
+        await expect(client.user.enqueueContainer({ user_id: 'user-1' })).rejects.toMatchObject({
+            kind: 'http',
+            code: 'queue_full',
+            statusCode: 409,
+            message: 'Queue is full',
+        });
+    });
+
     it('uses the OpenAPI paths and separates user and admin APIs', async () => {
         const { requests, transport } = createTransport(jsonResponse(200, {}));
         const client = new RestClient('https://api.example.test/v1///', { transport, operatorUserId: 'admin-1' });

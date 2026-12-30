@@ -327,6 +327,28 @@ function runSearchScript(document: FakeDocument, initialState: Record<string, un
 }
 
 describe('Admin Webview search', () => {
+    it('filters queue rows locally without changing response-order numbering or refresh state', () => {
+        const { document, items, rows, searchInput, emptySearch } = createSearchDocument();
+        const controls = document.querySelector('[data-list-controls]');
+        controls?.setAttribute('data-list-kind', 'waitingQueue');
+        rows[0].setAttribute('data-search-text', 'user-alpha');
+        rows[1].setAttribute('data-search-text', 'user-beta');
+        const runtime = runSearchScript(document, { lists: { waitingQueue: { search: 'user-beta' } } });
+
+        expect(rows[0].hidden).toBe(true);
+        expect(rows[1].hidden).toBe(false);
+        expect(items.children).toEqual(rows);
+        expect(emptySearch.hidden).toBe(true);
+
+        searchInput.value = 'not-found';
+        document.dispatch('input', searchInput);
+        expect(rows.every(row => row.hidden)).toBe(true);
+        expect(items.hidden).toBe(true);
+        expect(emptySearch.hidden).toBe(false);
+        expect(runtime.getState()).toMatchObject({ lists: { waitingQueue: { search: 'not-found' } } });
+        expect(runtime.messages.filter(message => (message as { command?: string }).command === 'refresh')).toHaveLength(0);
+    });
+
     it('keeps 1,200 container cards out of the initial live DOM and embeds searchable data', () => {
         const containers = Array.from({ length: 1_200 }, (_value, index) => ({
             service_id: `service-${index}`, user_id: `user-${index % 31}`, image: `image-${index % 7}`,

@@ -41,7 +41,7 @@ window.addEventListener('unhandledrejection', event => {
     console.error('管理员页面未处理的 Promise 错误', event.reason);
 });
 
-const tabKind = tab => tab === 'images' ? 'images' : tab === 'containers' ? 'containers' : tab === 'volume' ? 'volume' : tab === 'whitelist' ? 'whitelist' : tab === 'maintenance' ? 'maintenance' : tab === 'dataPivot' ? 'dataPivot' : 'adminUsers';
+const tabKind = tab => tab === 'images' ? 'images' : tab === 'containers' ? 'containers' : tab === 'volume' ? 'volume' : tab === 'whitelist' ? 'whitelist' : tab === 'waitingQueue' ? 'waitingQueue' : tab === 'maintenance' ? 'maintenance' : tab === 'dataPivot' ? 'dataPivot' : 'adminUsers';
 const copyFieldLabels = { serviceId: '服务 ID', image: '镜像名', containerId: '容器 ID' };
 
 const getSavedState = () => {
@@ -1096,6 +1096,22 @@ const closeCustomSelects = except => {
 const applyListView = () => {
     const { list, items, controls, searchInput } = getListContext();
     if (!list || !items || !controls || listSearchComposing) return;
+
+    if (controls.getAttribute('data-list-kind') === 'waitingQueue') {
+        const rows = Array.from(items.querySelectorAll('.searchable'));
+        const tokens = getSearchTokens(searchInput ? searchInput.value : '');
+        let hasMatch = false;
+        rows.forEach(row => {
+            row.hidden = !matchesSearch(row, tokens);
+            if (!row.hidden) hasMatch = true;
+        });
+        items.hidden = rows.length > 0 && !hasMatch;
+        const emptyData = list.querySelector('[data-empty-data]');
+        if (emptyData) emptyData.hidden = rows.length !== 0;
+        const emptySearch = list.querySelector('[data-empty-search]');
+        if (emptySearch) emptySearch.hidden = rows.length === 0 || hasMatch;
+        return;
+    }
 
     const isContainerList = controls.getAttribute('data-list-kind') === 'containers';
     if (isContainerList && containerDataLoaded) {

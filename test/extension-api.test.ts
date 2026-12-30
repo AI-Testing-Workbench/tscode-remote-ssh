@@ -91,6 +91,18 @@ describe('public user container API', () => {
         expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])('does not offer queueing to public callers (notifications: %s)', async showNotifications => {
+        const userApi = createUserApi();
+        const error = new RestClientError('http', 'container_global_limit_reached', '已达上限', 409, undefined,
+            { method: 'POST', path: '/user/containers' });
+        vi.mocked(userApi.createContainer).mockRejectedValue(error);
+
+        await expect(createApi(userApi).createContainer({ plugin_id: 'example.plugin' }, { showNotifications })).rejects.toBe(error);
+        expect(userApi.enqueueContainer).not.toHaveBeenCalled();
+        expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledTimes(showNotifications ? 1 : 0);
+    });
+
     it('shows a maintenance announcement instead of the creation error and preserves rejection', async () => {
         const userApi = createUserApi();
         const error = new RestClientError('http', 'CL_MAINTENANCE', '维护窗口公告', 512);
@@ -1007,6 +1019,9 @@ function createUserApi(): UserRestApi {
             source_business_id: null,
             task_type: null,
         })),
+        enqueueContainer: vi.fn(),
+        listWaitingQueue: vi.fn(),
+        deleteWaitingQueue: vi.fn(),
         getServiceIds: vi.fn(async () => ({ service_ids: ['service-1'] })),
         getContainerFiles: vi.fn(async () => ({ containers: [] })),
         getGiteeUrlHistory: vi.fn(async () => ({ gitee_urls: [] })),

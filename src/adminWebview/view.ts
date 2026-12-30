@@ -131,9 +131,10 @@ function renderReadyPage(state: AdminPanelState): string {
             ${renderTabButton('images', '镜像管理', state.activeTab)}
             ${renderTabButton('containers', '容器管理', state.activeTab)}
             ${renderTabButton('volume', '卷管理', state.activeTab)}
+            ${renderTabButton('waitingQueue', '排队队列', state.activeTab)}
+            ${renderTabButton('maintenance', '维护管理', state.activeTab)}
             ${renderTabButton('whitelist', '白名单用户管理', state.activeTab)}
             ${renderTabButton('adminUsers', '管理员用户管理', state.activeTab)}
-            ${renderTabButton('maintenance', '维护管理', state.activeTab)}
             ${renderTabButton('dataPivot', '数据透视', state.activeTab)}
         </nav>
         ${renderTabContent(state)}
@@ -161,11 +162,42 @@ function renderTabContent(state: AdminPanelState): string {
             })), state.search);
         case 'adminUsers':
             return renderUsersTab('admin', '管理员用户', state.adminUsers.map(userId => ({ userId })), state.search);
+        case 'waitingQueue':
+            return renderWaitingQueueTab(state.waitingQueue);
         case 'maintenance':
             return renderMaintenanceTab(state.maintenance);
         case 'dataPivot':
             return renderDataPivotTab(state.dataPivot);
     }
+}
+
+function renderWaitingQueueTab(queue: AdminPanelState['waitingQueue']): string {
+    const current = queue ?? { status: 'idle' as const, items: [] };
+    if (current.status === 'idle' || current.status === 'loading' || current.status === 'error' && !current.items.length) {
+        const loading = current.status !== 'error';
+        return `<section class="tab-panel" data-tab-panel data-patch-key="tab-waitingQueue" aria-labelledby="waiting-queue-tab">
+            <div class="section-heading"><h2 id="waiting-queue-tab">排队队列</h2></div>
+            <div class="volume-status-card${loading ? '' : ' volume-error-card'}" role="status">
+                ${loading ? '<span class="spinner" aria-hidden="true"></span>' : '<span class="volume-status-icon error" aria-hidden="true">!</span>'}
+                <h3>${loading ? '正在读取排队队列' : '排队队列暂时无法加载'}</h3>
+                ${current.error ? `<p>${escapeHtml(current.error)}</p>` : ''}
+                ${loading ? '' : '<button class="primary-button" type="button" data-action="retryWaitingQueue">重新加载</button>'}
+            </div>
+        </section>`;
+    }
+    const rows = current.items.map((item, index) => `<article class="resource-row waiting-queue-row searchable" data-patch-key="waiting-queue:${escapeAttribute(item.service_id)}" data-search-text="${escapeAttribute(item.user_id)}">
+        <div class="resource-main"><span class="waiting-queue-index">${index + 1}</span><strong>${escapeHtml(item.user_id)}</strong></div>
+        <button class="small-button danger-button" type="button" data-action="deleteWaitingQueueItem" data-service-id="${escapeAttribute(item.service_id)}">删除</button>
+    </article>`).join('');
+    return `<section class="tab-panel" data-tab-panel data-patch-key="tab-waitingQueue" aria-labelledby="waiting-queue-tab">
+        <div class="section-heading"><h2 id="waiting-queue-tab">排队队列 <span class="count-badge tag">${current.items.length} 个</span></h2></div>
+        ${current.error ? `<p class="limit-validation-error" role="alert">${escapeHtml(current.error)} <button class="small-button" type="button" data-action="retryWaitingQueue">重试</button></p>` : ''}
+        ${renderSearchBox('搜索用户 ID', '')}
+        <div data-list-controls data-list-kind="waitingQueue" data-page="1" hidden></div>
+        <div class="resource-list" data-resource-list><div class="resource-items" data-resource-items>${rows}</div>
+            ${current.items.length ? '<p class="empty-message" data-empty-search hidden>没有找到符合搜索条件的排队请求。</p>' : '<p class="empty-message" data-empty-data>当前暂无排队请求</p>'}
+        </div>
+    </section>`;
 }
 
 function renderDataPivotTab(dataPivot: AdminDataPivotState | undefined): string {
@@ -1484,6 +1516,10 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 .resource-items { display: grid; gap: 10px; }
 .resource-items[hidden], .resource-row[hidden], .empty-message[hidden] { display: none !important; }
 .resource-row { min-width: 0; padding: 14px; }
+.waiting-queue-row, .waiting-queue-row .resource-main { display: flex; align-items: center; gap: 12px; }
+.waiting-queue-row .resource-main { flex: 1 1 auto; }
+.waiting-queue-row .waiting-queue-index { flex: none; min-width: 26px; padding: 4px 6px; border: 1px solid var(--outline); border-radius: 999px; text-align: center; font-variant-numeric: tabular-nums; }
+.waiting-queue-row button { flex: none; }
 .user-list .resource-row { display: flex; align-items: center; gap: 12px; }
 .whitelist-limit-controls { display: flex; align-items: center; gap: 7px; }
 .whitelist-limit-label { color: var(--muted); font-size: 11px; white-space: nowrap; }

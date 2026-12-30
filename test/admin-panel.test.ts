@@ -75,7 +75,7 @@ describe('AdminPanel', () => {
         expect(panel.webview.html).toContain('镜像管理');
         expect(panel.webview.html).toContain('容器管理');
         expect([...panel.webview.html.matchAll(/data-action="tab" data-tab="([^"]+)"/g)].map(match => match[1])).toEqual([
-            'images', 'containers', 'volume', 'whitelist', 'adminUsers', 'maintenance', 'dataPivot',
+            'images', 'containers', 'volume', 'waitingQueue', 'maintenance', 'whitelist', 'adminUsers', 'dataPivot',
         ]);
         expect(panel.webview.html).toContain('白名单用户');
         expect(panel.webview.html).toContain('管理员用户');
@@ -95,6 +95,137 @@ describe('AdminPanel', () => {
         expect(panel.webview.html).not.toContain('scope-label');
         expect(panel.webview.html).toContain('script-src \'nonce-');
         expect(panel.webview.html).not.toContain('主题切换');
+    });
+
+    it('loads the waiting queue on demand, on refresh and again on reentry', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.listWaitingQueue = vi.fn(async () => [
+            { user_id: 'user-a', service_id: 'secret-service-a', processing: true },
+            { user_id: 'user-b', service_id: 'secret-service-b', processing: false },
+            { user_id: 'user-a', service_id: 'secret-service-c', processing: false },
+        ]);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        expect(adminApi.listWaitingQueue).not.toHaveBeenCalled();
+        await send(panel, { command: 'selectTab', tab: 'waitingQueue' });
+
+        expect(adminApi.listWaitingQueue).toHaveBeenCalledOnce();
+        expect(getWaitingQueueState(adminPanel)?.status).toBe('ready');
+        expect(getWaitingQueueState(adminPanel)?.items.map(item => item.service_id)).toEqual([
+            'secret-service-a', 'secret-service-b', 'secret-service-c',
+        ]);
+        const markup = getLatestAdminUpdateHtml(panel);
+        expect(markup).toContain('排队队列');
+        expect(markup).toContain('user-a');
+        expect(markup).toContain('user-b');
+        expect(markup).toContain('data-service-id="secret-service-a"');
+        expect(markup).not.toContain('processing');
+        expect(markup).toContain('data-service-id="secret-service-a">删除</button>');
+        expect(markup).toContain('>1</span>');
+        expect(markup).toContain('>3</span>');
+
+        await send(panel, { command: 'refresh' });
+        await vi.waitFor(() => expect(adminApi.listWaitingQueue).toHaveBeenCalledTimes(2));
+        await send(panel, { command: 'selectTab', tab: 'adminUsers' });
+        await send(panel, { command: 'refresh' });
+        expect(adminApi.listWaitingQueue).toHaveBeenCalledTimes(2);
+        await send(panel, { command: 'selectTab', tab: 'waitingQueue' });
+        expect(adminApi.listWaitingQueue).toHaveBeenCalledTimes(3);
+    });
+
+    it('deletes just the selected queue item after confirmation and updates the remaining order', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const first = { user_id: 'alice', service_id: 'first', processing: true };
+        const second = { ...first, service_id: 'second', processing: false };
+        vi.mocked(adminApi.listWaitingQueue).mockResolvedValueOnce([first, second]).mockResolvedValue([second]);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'waitingQueue' });
+        vscode.window.showWarningMessage.mockResolvedValueOnce(undefined);
+        await send(panel, { command: 'deleteWaitingQueueItem', serviceId: 'first' });
+        expect(adminApi.deleteWaitingQueueItem).not.toHaveBeenCalled();
+        vscode.window.showWarningMessage.mockImplementation(async (_message, _options, ...items) => items[0]);
+        await send(panel, { command: 'deleteWaitingQueueItem', serviceId: 'first' });
+        expect(adminApi.deleteWaitingQueueItem).toHaveBeenCalledExactlyOnceWith('first');
+        expect(getWaitingQueueState(adminPanel)?.items).toEqual([second]);
+        expect(getLatestAdminUpdateHtml(panel)).not.toContain('data-service-id="first"');
+        expect(getLatestAdminUpdateHtml(panel)).toContain('class="waiting-queue-index">1</span>');
+    });
+
+    it('isolates queue load errors and retries only while the queue tab is active', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.listWaitingQueue = vi.fn().mockRejectedValueOnce(new Error('queue unavailable')).mockResolvedValueOnce([]);
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'waitingQueue' });
+        expect(getWaitingQueueState(adminPanel)).toMatchObject({ status: 'error', error: 'queue unavailable' });
+        expect(panel.webview.html).toContain('管理员页面</h1>');
+        await send(panel, { command: 'selectTab', tab: 'adminUsers' });
+        await send(panel, { command: 'retryWaitingQueue' });
+        expect(adminApi.listWaitingQueue).toHaveBeenCalledOnce();
+
+        await send(panel, { command: 'selectTab', tab: 'waitingQueue' });
+        expect(adminApi.listWaitingQueue).toHaveBeenCalledTimes(2);
+        expect(getWaitingQueueState(adminPanel)).toMatchObject({ status: 'ready', items: [] });
+        expect(getLatestAdminUpdateHtml(panel)).toContain('当前暂无排队请求');
+    });
+
+    it('validates queue deletion before and after confirmation and refreshes after failure', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        const items = [
+            { user_id: 'duplicate-user', service_id: 'service-a', processing: true },
+            { user_id: 'duplicate-user', service_id: 'service-b', processing: false },
+        ];
+        adminApi.listWaitingQueue = vi.fn(async () => items);
+        adminApi.deleteWaitingQueueItem = vi.fn().mockRejectedValue(new Error('delete failed'));
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+        vscode.window.showWarningMessage.mockImplementation(async (_message, _options, ...items) => items[0]);
+
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'waitingQueue' });
+        await send(panel, { command: 'deleteWaitingQueueItem', serviceId: 'unknown' });
+        expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+        expect(adminApi.deleteWaitingQueueItem).not.toHaveBeenCalled();
+
+        await send(panel, { command: 'deleteWaitingQueueItem', serviceId: 'service-b', requestId: 'queue-delete-1' });
+        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith('确认删除用户 duplicate-user 的排队请求？', { modal: true }, '删除');
+        expect(adminApi.deleteWaitingQueueItem).toHaveBeenCalledWith('service-b');
+        expect(adminApi.listWaitingQueue).toHaveBeenCalledTimes(2);
+        expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('delete failed');
+        expect(getWaitingQueueState(adminPanel)?.items).toHaveLength(2);
+    });
+
+    it('does not delete a queue service that changed while confirmation was open', async () => {
+        const panel = createWebviewPanel();
+        vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+        const adminApi = createAdminApi();
+        adminApi.listWaitingQueue = vi.fn(async () => [{ user_id: 'user-a', service_id: 'service-a', processing: false }]);
+        let resolveConfirmation!: (value: string | undefined) => void;
+        vscode.window.showWarningMessage.mockImplementation(() => new Promise(resolve => { resolveConfirmation = resolve; }));
+        const adminPanel = createPanel({ adminApiFactory: () => adminApi });
+
+        await adminPanel.open();
+        await send(panel, { command: 'selectTab', tab: 'waitingQueue' });
+        const deletion = send(panel, { command: 'deleteWaitingQueueItem', serviceId: 'service-a', requestId: 'queue-race-1' });
+        await vi.waitFor(() => expect(vscode.window.showWarningMessage).toHaveBeenCalledOnce());
+        (adminPanel as unknown as { state: AdminPanelState }).state.waitingQueue!.items = [
+            { user_id: 'user-b', service_id: 'service-a', processing: false },
+        ];
+        resolveConfirmation('删除');
+        await deletion;
+
+        expect(adminApi.deleteWaitingQueueItem).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(adminApi.listWaitingQueue).toHaveBeenCalledTimes(2));
     });
 
     it('loads history only when the data pivot tab opens and reuses it for local changes', async () => {
@@ -4160,6 +4291,9 @@ function createPanel(options: Partial<ConstructorParameters<typeof AdminPanel>[0
 function createUserApi(admin: boolean): UserRestApi {
     return {
         createContainer: vi.fn(),
+        enqueueContainer: vi.fn(async () => ({ service_id: 'queued-service' })),
+        listWaitingQueue: vi.fn(async () => []),
+        deleteWaitingQueue: vi.fn(async () => ({ deleted_count: 0 })),
         getServiceIds: vi.fn(),
         getContainerFiles: vi.fn(async () => ({ containers: [] })),
         getGiteeUrlHistory: vi.fn(async () => ({ gitee_urls: [] })),
@@ -4238,6 +4372,8 @@ function createAdminApi(): AdminRestApi {
             filebrowser_password: null,
         })),
         listMaintenance: vi.fn(async () => []),
+        listWaitingQueue: vi.fn(async () => []),
+        deleteWaitingQueueItem: vi.fn(async () => undefined),
         createMaintenance: vi.fn(async request => ({ id: 1, ...request, announcement: request.announcement ?? '' })),
         getMaintenance: vi.fn(async id => ({ id, type: 'api_maintenance', enabled: true, template: { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: 0, announcement: '' })),
         updateMaintenance: vi.fn(async (id, request) => ({ id, type: 'api_maintenance', enabled: request.enabled ?? true, template: request.template ?? { start_at: '2026-12-28T10:00:00+08:00', end_at: '2026-12-28T11:00:00+08:00', api_ranges: ['user_create'] }, scope: request.scope ?? 0, announcement: request.announcement ?? '' })),
@@ -4258,6 +4394,10 @@ function getDataPivotState(panel: AdminPanel): AdminPanelState['dataPivot'] {
 
 function getMaintenanceState(panel: AdminPanel): AdminPanelState['maintenance'] {
     return (panel as unknown as { state: AdminPanelState }).state.maintenance;
+}
+
+function getWaitingQueueState(panel: AdminPanel): AdminPanelState['waitingQueue'] {
+    return (panel as unknown as { state: AdminPanelState }).state.waitingQueue;
 }
 
 function getLatestAdminUpdateHtml(panel: ReturnType<typeof createWebviewPanel>): string {

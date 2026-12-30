@@ -7,6 +7,7 @@ import { ContainerSync, getHostFromEndpoint, getUniqueHostName } from '../src/co
 import { ContainerOperationRegistry } from '../src/containerOperations';
 import { RestClientError, UserRestApi } from '../src/api/restClient';
 import { ContainerStatusResponse } from '../src/api/models';
+import { REMOTE_SETTING_DEFAULTS } from '../src/settings';
 
 const temporaryDirectories: string[] = [];
 
@@ -873,6 +874,23 @@ describe('ContainerSync', () => {
         expect(text).toContain('HostName 10.0.0.30');
         expect(text).toContain('Port 2200');
         expect(text).not.toContain('/proxy/XX');
+    });
+
+    it('notifies auxiliary data once per real refresh without depending on its success', async () => {
+        const store = await createStore();
+        const onCatalogRefresh = vi.fn(() => { throw new Error('queue unavailable'); });
+        const sync = new ContainerSync({
+            config: store,
+            userIdProvider: { getCurrentUserId: async () => 'user-1' },
+            userApi: emptyBatch() as UserRestApi,
+            getSettings: () => ({ ...REMOTE_SETTING_DEFAULTS, backendApiUrl: 'https://api.example.test' }),
+            onCatalogRefresh,
+        });
+        const [result] = await Promise.all([sync.sync(), sync.refresh()]);
+        expect(result.error).toBeUndefined();
+        expect(onCatalogRefresh).toHaveBeenCalledExactlyOnceWith('user-1', 'https://api.example.test');
+        await sync.refresh();
+        expect(onCatalogRefresh).toHaveBeenCalledTimes(2);
     });
 
     it('coalesces concurrent sync calls', async () => {

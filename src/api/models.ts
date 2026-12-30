@@ -46,6 +46,30 @@ export interface UserCreateContainerRequest {
 
 export type CreateContainerRequest = UserCreateContainerRequest;
 
+export interface WaitingQueueCreateResponse {
+    service_id: string;
+}
+
+export interface WaitingQueueUserItem {
+    service_id: string;
+    waiting_ahead: number;
+}
+
+export interface WaitingQueueDeleteRequest {
+    user_id: string;
+    max_count: number;
+}
+
+export interface WaitingQueueDeleteResponse {
+    deleted_count: number;
+}
+
+export interface WaitingQueueAdminItem {
+    user_id: string;
+    service_id: string;
+    processing: boolean;
+}
+
 export interface UserContainerQuery {
     user_id: string;
     container_type?: ContainerTypeValue | null;
