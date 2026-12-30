@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Script } from 'node:vm';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { AdminPanel } from '../src/adminPanel';
@@ -1852,6 +1855,9 @@ describe('AdminPanel', () => {
             whitelistUsers: [{ user_id: 'user-1', container_limit: 3 }],
         }, 'nonce', 'vscode-resource://test');
         expect(userHtml).toContain('<details class="inline-form user-form collapsible-card" data-form="whitelistUser" open>');
+        expect(userHtml).toMatch(/data-action="addWhitelistUser">添加<\/button>\s*<button class="primary-button" type="button" data-action="batchAddWhitelistUsers">批量添加<\/button>/);
+        const admins = renderAdminPage({ ...state, activeTab: 'adminUsers' }, 'nonce', 'vscode-resource://test');
+        expect(admins.split('<script')[0]).not.toContain('data-action="batchAddWhitelistUsers"');
         expectPersistedFields(userHtml, [
             'limit.container_limit',
             'limit.cpu_r',
@@ -3562,6 +3568,250 @@ describe('AdminPanel', () => {
         expect(adminApi.addAdminUser).toHaveBeenCalledWith({ user_id: 'admin-2' });
         expect(adminApi.deleteAdminUser).toHaveBeenCalledWith({ user_id: 'admin-2' });
         expect(userApi.checkAdmin).toHaveBeenCalledTimes(42);
+    });
+
+    describe('batchAddWhitelistUsers', () => {
+        const command = 'batchAddWhitelistUsers';
+        let folder: string;
+
+        beforeEach(async () => {
+            folder = await mkdtemp(join(tmpdir(), 'admin-whitelist-'));
+        });
+
+        afterEach(async () => {
+            await rm(folder, { recursive: true, force: true });
+        });
+
+        async function setup(contents: string) {
+            const fsPath = join(folder, 'import.TxT');
+            await writeFile(fsPath, contents);
+            const panel = createWebviewPanel();
+            vscode.window.createWebviewPanel.mockReturnValue(panel as never);
+            vscode.window.showOpenDialog.mockResolvedValue([{ scheme: 'file', fsPath }]);
+            vscode.window.showWarningMessage.mockResolvedValue('确认添加');
+            const api = createAdminApi();
+            const userApi = createUserApi(true);
+            const userIdProvider = { getCurrentUserId: vi.fn(async () => 'admin-1') };
+            const host = createPanel({ userIdProvider, userApiFactory: () => userApi, adminApiFactory: () => api });
+            await host.open();
+            await send(panel, { command: 'selectTab', tab: 'whitelist' });
+            const start = () => panel.fireMessage({ command, requestId: 'batch', user_id: 'ignore', filePath: 'forged.csv' });
+            const finish = () => vi.waitFor(() => {
+                expect(panel.webview.postMessage).toHaveBeenCalledWith({ command: 'operationComplete', action: command, requestId: 'batch' });
+            }, { interval: 5 });
+            return { panel, api, userApi, userIdProvider, start, finish, fsPath };
+        }
+
+        it('confirms only the first five pending IDs, submits the entire snapshot once and refreshes once', async () => {
+            const { api, start, finish, fsPath } = await setup('a,1\nb,2\nc,0\na\nd;5\nuser-3\ne\nf,9\ng');
+            // user-3 was removed and b added since the panel was loaded.
+            vi.mocked(api.listWhitelistUsers).mockResolvedValue([{ user_id: 'b', container_limit: 8 }]);
+            vscode.window.showWarningMessage.mockImplementationOnce(async () => {
+                await writeFile(fsPath, 'replacement,12');
+                return '确认添加';
+            });
+            start();
+            await finish();
+
+            expect(vscode.window.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+                title: '请选择白名单批量用户名单',
+                openLabel: '选择',
+                canSelectFiles: true, canSelectFolders: false, canSelectMany: false,
+                filters: { '白名单批量用户名单': ['txt', 'csv'] },
+            }));
+            expect(vscode.window.showWarningMessage).toHaveBeenCalledExactlyOnceWith('即将添加 c、a、d、user-3、e 等至白名单中。', { modal: true }, '确认添加');
+            expect(vi.mocked(api.addWhitelistUser).mock.calls).toEqual([
+                [{ user_id: 'c', container_limit: 0 }], [{ user_id: 'a' }], [{ user_id: 'd', container_limit: 5 }],
+                [{ user_id: 'user-3' }], [{ user_id: 'e' }], [{ user_id: 'f', container_limit: 9 }], [{ user_id: 'g' }],
+            ]);
+            expect(api.setWhitelistUserLimit).not.toHaveBeenCalled();
+            expect(api.deleteWhitelistUser).not.toHaveBeenCalled();
+            expect(api.listWhitelistUsers).toHaveBeenCalledTimes(3);
+            expect(api.listContainers).toHaveBeenCalledTimes(2);
+            expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('白名单批量添加完成，成功添加 7 位用户。');
+        });
+
+        it.each(['a', 'a\nb\nc\nd\ne'])('does not append 等 for at most five IDs and honors dismissal: %s', async input => {
+            const { api, start, finish } = await setup(input);
+            vscode.window.showWarningMessage.mockResolvedValueOnce(undefined);
+            start();
+            await finish();
+            expect(vscode.window.showWarningMessage).toHaveBeenCalledExactlyOnceWith(`即将添加 ${input.split('\n').join('、')} 至白名单中。`, { modal: true }, '确认添加');
+            expect(api.addWhitelistUser).not.toHaveBeenCalled();
+            expect(api.listContainers).toHaveBeenCalledOnce();
+        });
+
+        it('does nothing when the picker is cancelled, even with a path in the message', async () => {
+            const { api, start, finish } = await setup('a,5');
+            vscode.window.showOpenDialog.mockResolvedValueOnce(undefined);
+            start();
+            await finish();
+            expect(api.listWhitelistUsers).toHaveBeenCalledOnce();
+            expect(api.addWhitelistUser).not.toHaveBeenCalled();
+            expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+            expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+        });
+
+        it('rejects non-local picker URIs instead of treating their paths as local files', async () => {
+            const { api, start, finish, fsPath } = await setup('a');
+            vscode.window.showOpenDialog.mockResolvedValueOnce([{ scheme: 'vscode-remote', fsPath }]);
+            start();
+            await finish();
+            expect(vscode.window.showErrorMessage).toHaveBeenCalledWith('请选择批量用户名单');
+            expect(api.listWhitelistUsers).toHaveBeenCalledOnce();
+            expect(api.addWhitelistUser).not.toHaveBeenCalled();
+        });
+
+        it('does not start writing after the panel is closed during confirmation', async () => {
+            const { panel, api, start } = await setup('a');
+            vscode.window.showWarningMessage.mockImplementationOnce(async () => {
+                panel.dispose();
+                return '确认添加';
+            });
+            start();
+            await vi.waitFor(() => expect(panel.dispose).toHaveBeenCalledOnce(), { interval: 5 });
+            await flushMessages();
+            expect(api.addWhitelistUser).not.toHaveBeenCalled();
+            expect(vscode.window.withProgress).not.toHaveBeenCalled();
+        });
+
+        it('reports the completed write separately if the final refresh fails', async () => {
+            const { api, panel, start, finish } = await setup('a');
+            vi.mocked(api.listWhitelistUsers).mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('refresh unavailable'));
+            start();
+            await finish();
+            expect(api.addWhitelistUser).toHaveBeenCalledOnce();
+            expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('白名单批量添加完成，成功添加 1 位用户。');
+            expect(panel.webview.html).toContain('refresh unavailable');
+        });
+
+        it('skips all existing IDs, including the last overwritten quota, before confirming', async () => {
+            const { api, start, finish } = await setup('user-3,2\n user-3 ; 0');
+            start();
+            await finish();
+            expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+            expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('文件中的用户均已在白名单中，无需添加。');
+            expect(api.addWhitelistUser).not.toHaveBeenCalled();
+            expect(api.setWhitelistUserLimit).not.toHaveBeenCalled();
+        });
+
+        it('rejects the entire file before confirmation for an invalid final row', async () => {
+            const { api, start, finish } = await setup('valid,3\na,2\na,-1');
+            start();
+            await finish();
+            expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('第 3 行'));
+            expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+            expect(api.addWhitelistUser).not.toHaveBeenCalled();
+        });
+
+        it('does not fall back to the cached whitelist when lookup fails', async () => {
+            const { api, start, finish } = await setup('a');
+            vi.mocked(api.listWhitelistUsers).mockRejectedValueOnce(new Error('offline'));
+            start();
+            await finish();
+            expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('获取现有白名单用户失败'));
+            expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+            expect(api.addWhitelistUser).not.toHaveBeenCalled();
+        });
+
+        it('requires administrator access before opening the local picker', async () => {
+            const { api, userApi, start, finish } = await setup('a');
+            vi.mocked(userApi.checkAdmin).mockResolvedValueOnce({ admin: false, limit: 'user' });
+            start();
+            await finish();
+            expect(vscode.window.showOpenDialog).not.toHaveBeenCalled();
+            expect(api.listWhitelistUsers).toHaveBeenCalledOnce();
+            expect(api.addWhitelistUser).not.toHaveBeenCalled();
+        });
+
+        it.each(['revoked', 'changed'])('checks the same operator after confirmation: %s', async change => {
+            const { api, userApi, userIdProvider, start, finish } = await setup('a');
+            vscode.window.showWarningMessage.mockImplementationOnce(async () => {
+                if (change === 'revoked') {
+                    vi.mocked(userApi.checkAdmin).mockResolvedValueOnce({ admin: false, limit: 'user' });
+                } else {
+                    userIdProvider.getCurrentUserId.mockResolvedValue('other-admin');
+                }
+                return '确认添加';
+            });
+            start();
+            await finish();
+            expect(vscode.window.showWarningMessage).toHaveBeenCalledOnce();
+            expect(api.addWhitelistUser).not.toHaveBeenCalled();
+        });
+
+        it('checks conflicts, continues after per-row failures and summarizes once', async () => {
+            const { api, start, finish } = await setup('a\nb\n\nc\nd');
+            vi.mocked(api.listWhitelistUsers).mockResolvedValueOnce([]).mockResolvedValue([{ user_id: 'a', container_limit: 9 }]);
+            vi.mocked(api.addWhitelistUser)
+                .mockRejectedValueOnce(new RestClientError('http', 'conflict', 'duplicate', 409))
+                .mockRejectedValueOnce(new RestClientError('http', 'conflict', 'different conflict', 409))
+                .mockRejectedValueOnce(new RestClientError('http', 'invalid', 'invalid id', 400));
+            start();
+            await finish();
+            expect(api.addWhitelistUser).toHaveBeenCalledTimes(4);
+            expect(api.listContainers).toHaveBeenCalledTimes(2);
+            expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(2);
+            expect(vscode.window.showWarningMessage).toHaveBeenLastCalledWith(expect.stringContaining('成功 1 位，跳过 1 位，失败 2 位'));
+            expect(vscode.window.showWarningMessage).toHaveBeenLastCalledWith(expect.stringContaining('第 4 行，c：invalid id'));
+        });
+
+        it.each([
+            [new RestClientError('network', REST_ERROR_CODES.TIMEOUT, 'timeout'), '结果待核实 1 位'],
+            [new RestClientError('http', 'server', 'failed', 500), '结果待核实 1 位'],
+            [new RestClientError('http', 'forbidden', 'forbidden', 403), '失败 1 位'],
+        ] as const)('stops without retrying on %s', async (error, detail) => {
+            const { api, start, finish } = await setup('a\nb\nc');
+            vi.mocked(api.addWhitelistUser).mockResolvedValueOnce({ user_id: 'a', container_limit: 3 }).mockRejectedValueOnce(error);
+            start();
+            await finish();
+            expect(api.addWhitelistUser).toHaveBeenCalledTimes(2);
+            expect(api.listContainers).toHaveBeenCalledTimes(2);
+            expect(vscode.window.showWarningMessage).toHaveBeenLastCalledWith(expect.stringContaining(detail));
+            expect(vscode.window.showWarningMessage).toHaveBeenLastCalledWith(expect.stringContaining('未执行 1 位'));
+        });
+
+        it('tracks cancellable progress, finishes the in-flight request and skips the rest', async () => {
+            const { api, start, finish } = await setup('a\nb\nc');
+            const token = { isCancellationRequested: false, onCancellationRequested: vi.fn() };
+            const report = vi.fn();
+            vscode.window.withProgress.mockImplementationOnce((_, task) => task({ report }, token));
+            vi.mocked(api.addWhitelistUser).mockImplementationOnce(async request => {
+                token.isCancellationRequested = true;
+                return { user_id: request.user_id, container_limit: 3 };
+            });
+            start();
+            await finish();
+            expect(report).toHaveBeenCalledWith({ message: '(1/3)' });
+            expect(api.addWhitelistUser).toHaveBeenCalledOnce();
+            expect(vscode.window.showWarningMessage).toHaveBeenLastCalledWith(expect.stringContaining('已取消'));
+            expect(vscode.window.showWarningMessage).toHaveBeenLastCalledWith(expect.stringContaining('未执行 2 位'));
+        });
+
+        it('keeps processing panel messages but never starts a second import or posts after disposal', async () => {
+            const { panel, api, start } = await setup('a\nb');
+            let release!: () => void;
+            const pending = new Promise<void>(resolve => { release = resolve; });
+            vi.mocked(api.addWhitelistUser).mockImplementationOnce(async request => {
+                await pending;
+                return { user_id: request.user_id, container_limit: 3 };
+            });
+            start();
+            await vi.waitFor(() => expect(api.addWhitelistUser).toHaveBeenCalledOnce(), { interval: 5 });
+            await send(panel, { command, requestId: 'duplicate' });
+            await send(panel, { command: 'selectTab', tab: 'adminUsers' });
+            expect(panel.webview.html).toContain('data-form="adminUser"');
+            await send(panel, { command: 'selectTab', tab: 'whitelist' });
+            await send(panel, { command: 'ready' });
+            expect(panel.webview.postMessage).toHaveBeenCalledWith({ command: 'whitelistImportRunning', requestId: 'batch' });
+            expect(vscode.window.showOpenDialog).toHaveBeenCalledOnce();
+            panel.dispose();
+            release();
+            await flushMessages();
+            expect(api.addWhitelistUser).toHaveBeenCalledOnce();
+            expect(api.listContainers).toHaveBeenCalledOnce();
+            expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+        });
     });
 
     it('validates whitelist limits and displays the service-returned value after an update', async () => {

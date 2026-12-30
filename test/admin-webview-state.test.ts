@@ -1755,6 +1755,31 @@ describe('Admin Webview state', () => {
         expect(JSON.stringify(runtime.getState())).not.toContain('missing-image');
     });
 
+    it('starts one whitelist import without submitting or clearing the single-user draft', () => {
+        const document = new FakeDocument();
+        const form = document.appendChild(new FakeElement('details', { 'data-form': 'whitelistUser' }));
+        const id = form.appendChild(new FakeElement('input', { 'data-field': 'user_id', 'data-persist-key': 'whitelist.user_id' }));
+        const limit = form.appendChild(new FakeElement('input', { 'data-field': 'container_limit', 'data-persist-key': 'whitelist.new.container_limit' }));
+        const button = form.appendChild(new FakeElement('button', { 'data-action': 'batchAddWhitelistUsers' }));
+        const runtime = runScript(document, {});
+        id.value = 'draft';
+        limit.value = '9';
+        document.dispatch('click', button);
+        document.dispatch('click', button);
+
+        expect(runtime.messages).toEqual([{ command: 'ready' }, { command: 'batchAddWhitelistUsers', requestId: '1' }]);
+        expect(button.disabled).toBe(true);
+        runtime.dispatchMessage({ command: 'operationComplete', action: 'batchAddWhitelistUsers', requestId: '1' });
+        expect(button.disabled).toBe(false);
+        expect(id.value).toBe('draft');
+        expect(limit.value).toBe('9');
+        expect(runtime.getState().fields).toMatchObject({ 'whitelist.user_id': 'draft', 'whitelist.new.container_limit': '9' });
+        runtime.dispatchMessage({ command: 'whitelistImportRunning', requestId: 'previous-page' });
+        expect(button.disabled).toBe(true);
+        runtime.dispatchMessage({ command: 'operationComplete', action: 'batchAddWhitelistUsers', requestId: 'previous-page' });
+        expect(button.disabled).toBe(false);
+    });
+
     it('attaches request IDs to actions and ignores stale completions', () => {
         const document = new FakeDocument();
         const action = new FakeElement('button', { 'data-action': 'refresh' });

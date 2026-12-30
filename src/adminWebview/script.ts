@@ -1564,7 +1564,9 @@ document.addEventListener('click', event => {
         if (requestId) button.setAttribute('data-request-id', requestId);
         return;
     }
-    if (action === 'openContainerVolume') {
+    if (action === 'batchAddWhitelistUsers') {
+        requestId = post(action, {}, true);
+    } else if (action === 'openContainerVolume') {
         const card = button.closest('[data-patch-key]');
         saveFormState();
         saveCollapsibleState();
@@ -1697,6 +1699,11 @@ window.addEventListener('message', event => {
     if (!message || typeof message !== 'object') return;
     if (message.command === 'adminUpdate') {
         applyAdminUpdate(message.html);
+    } else if (message.command === 'whitelistImportRunning') {
+        const button = document.querySelector('[data-action="batchAddWhitelistUsers"]');
+        if (button && startLoading(button) && typeof message.requestId === 'string') {
+            button.setAttribute('data-request-id', message.requestId);
+        }
     } else if (message.command === 'containersPatch' && Array.isArray(message.upsert) && Array.isArray(message.removed) && Array.isArray(message.order)) {
         const records = new Map(containerRecords.map(record => [record.id, record]));
         message.removed.forEach(id => records.delete(id));

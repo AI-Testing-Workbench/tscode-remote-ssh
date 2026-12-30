@@ -1119,6 +1119,7 @@ function renderUsersTab(
     search = '',
 ): string {
     const addAction = kind === 'whitelist' ? 'addWhitelistUser' : 'addAdminUser';
+    const addButton = `<button class="primary-button" type="button" data-action="${addAction}">添加</button>`;
     const deleteAction = kind === 'whitelist' ? 'deleteWhitelistUser' : 'deleteAdminUser';
     const rows = users.map(user => {
         const limitControls = kind === 'whitelist'
@@ -1138,7 +1139,10 @@ function renderUsersTab(
             <div class="user-form-body">
                 <label>用户 ID<input data-field="user_id" data-persist-key="${kind}.user_id" type="text" placeholder="10001"></label>
                 ${kind === 'whitelist' ? '<label>可用容器数量限制<input data-field="container_limit" data-persist-key="whitelist.new.container_limit" type="number" min="0" step="1" placeholder="数量为 0 表示无限制"></label>' : ''}
-                <button class="primary-button" type="button" data-action="${addAction}">添加</button>
+                ${kind === 'whitelist' ? `<div class="whitelist-add-actions">
+                    ${addButton}
+                    <button class="primary-button" type="button" data-action="batchAddWhitelistUsers">批量添加</button>
+                </div>` : addButton}
             </div>
         </details>
         ${renderSearchBox(`搜索${title}...`, search)}
@@ -1447,6 +1451,7 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 .inline-form.collapsible-card { display: block; padding: 0; }
 .user-form-body { display: flex; align-items: end; gap: 12px; padding: 14px; border-top: 1px solid var(--outline); }
 .user-form-body label { flex: 1 1 240px; }
+.whitelist-add-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .user-form-body .primary-button { flex: 0 0 auto; }
 .maintenance-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 13px 16px; padding: 18px; }
 .maintenance-form [data-maintenance-type-fields]:not([hidden]) { display: contents; }
@@ -1629,6 +1634,7 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
     .container-expiration-row .inline-number, .container-expiration-row .small-button { flex: 1 1 100%; width: 100%; }
     .upload-actions-row { justify-content: flex-start; }
     .user-form-body { align-items: stretch; flex-direction: column; }
+    [data-form="whitelistUser"] .user-form-body label { flex: initial; }
     .user-form-body .primary-button { align-self: flex-end; }
     .maintenance-form, .maintenance-details { grid-template-columns: minmax(0, 1fr); }
     .maintenance-announcement { grid-column: auto; }

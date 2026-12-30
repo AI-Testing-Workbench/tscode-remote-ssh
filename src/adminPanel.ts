@@ -1,7 +1,8 @@
 import * as path from 'node:path';
 import * as fsPromises from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { URL } from 'node:url';
+import { pathToFileURL, URL } from 'node:url';
 import * as vscode from 'vscode';
 import type { Log } from './common/logger';
 import {
@@ -20,6 +21,7 @@ import {
     WaitingQueueAdminItem,
     WhitelistUserCreateRequest,
     WhitelistUserLimitRequest,
+    WhitelistUserResponse,
 } from './api/models';
 import { AdminRestApi, formatRestClientError, RestClient, RestClientError, REST_ERROR_CODES, UserRestApi } from './api/restClient';
 import {
@@ -49,6 +51,7 @@ import { isValidContainerLimitResponse } from './adminWebview/resourceLimits';
 import { ADMIN_DEFAULT_IMAGE_GROUPS, containerTypeOf } from './adminWebview/containerTypes';
 import { showCopyableErrorMessage } from './copyableErrorMessage';
 import { showMaintenanceAnnouncement } from './maintenanceNotifications';
+import { planWhitelistImport, readWhitelistFile, WhitelistImportError, type WhitelistImportEntry } from './whitelistImport';
 import { MAINTENANCE_TYPES, type KnownMaintenanceType } from './maintenanceTypes';
 import { isContainerCreationCancelled, showContainerCreationCancelled } from './containerCreationNotifications';
 import type { AdminDataPivotState, AdminDefaultImage, AdminPanelState, AdminTab, AdminVolumeState } from './adminWebview/types';
@@ -158,6 +161,7 @@ export class AdminPanel implements vscode.Disposable {
     private readonly activeRequestIds = new Set<string>();
     private readonly deferredRequestIds = new Set<string>();
     private readonly initializationControllers = new Set<AbortController>();
+    private whitelistImport?: { controller: AbortController; requestId?: string };
     private volumeSession: FileBrowserBridgeSession | undefined;
     private volumeTargetPath: string | undefined;
     private volumeRequestGeneration = 0;
@@ -319,6 +323,9 @@ export class AdminPanel implements vscode.Disposable {
                 this.webviewReady = true;
                 this.flushPendingVolumeOperationComplete(panel, generation);
                 this.flushPendingAdminUpdate(panel, generation);
+                if (this.whitelistImport && this.state.activeTab === 'whitelist') {
+                    this.sendAdminMessage(panel, generation, { command: 'whitelistImportRunning', requestId: this.whitelistImport.requestId });
+                }
                 if (this.state.status === 'loading' && !this.refreshPromise) {
                     await this.refresh(panel, generation);
                 }
@@ -414,6 +421,34 @@ export class AdminPanel implements vscode.Disposable {
         }
 
         if (!ADMIN_ACTIONS.has(message.command)) {
+            return;
+        }
+
+        if (message.command === 'batchAddWhitelistUsers') {
+            if (this.whitelistImport) {
+                if (requestId && requestId !== this.whitelistImport.requestId) {
+                    this.completeOperation(panel, generation, message.command, requestId);
+                }
+                return;
+            }
+            // Tab changes recreate the Webview and reset its numeric request IDs.
+            // Use a separate lock so the import never blocks the new page's message queue.
+            const controller = new AbortController();
+            this.whitelistImport = { controller, requestId };
+            void this.batchAddWhitelistUsers(panel, generation, controller.signal).catch(error => {
+                if (!controller.signal.aborted) {
+                    if (error instanceof WhitelistImportError) {
+                        void vscode.window.showErrorMessage(error.message);
+                    } else {
+                        showAdminErrorMessage(error);
+                    }
+                }
+            }).finally(() => {
+                if (this.whitelistImport?.controller === controller) {
+                    this.whitelistImport = undefined;
+                    this.completeOperation(panel, generation, 'batchAddWhitelistUsers', requestId);
+                }
+            });
             return;
         }
 
@@ -553,6 +588,10 @@ export class AdminPanel implements vscode.Disposable {
     }
 
     private async authorize(panel: vscode.WebviewPanel, generation: number, showError = true): Promise<AdminRestApi | undefined> {
+        return (await this.authorizeSession(panel, generation, showError))?.api;
+    }
+
+    private async authorizeSession(panel: vscode.WebviewPanel, generation: number, showError = true) {
         let baseUrl = '';
         try {
             const settings = this.getSettings();
@@ -574,7 +613,7 @@ export class AdminPanel implements vscode.Disposable {
             if (!this.isActive(panel, generation)) {
                 return undefined;
             }
-            return this.adminApiFactory(settings.backendApiUrl, userId);
+            return { api: this.adminApiFactory(baseUrl, userId), baseUrl, userId };
         } catch (error) {
             logAdminError(this.logger, '管理员面板权限校验失败', error, { baseUrl, error });
             if (showError && this.isActive(panel, generation)) {
@@ -994,6 +1033,151 @@ export class AdminPanel implements vscode.Disposable {
             default:
                 return false;
         }
+    }
+
+    private async batchAddWhitelistUsers(panel: vscode.WebviewPanel, generation: number, signal: AbortSignal): Promise<void> {
+        await this.refreshPromise;
+        if (signal.aborted) {
+            return;
+        }
+        const session = await this.authorizeSession(panel, generation);
+        if (!session || signal.aborted) {
+            return;
+        }
+        const selected = (await this.showOpenDialog({
+            title: '请选择白名单批量用户名单',
+            openLabel: '选择',
+            defaultUri: vscode.Uri.parse(pathToFileURL(homedir()).href),
+            canSelectFiles: true,
+            canSelectFolders: false,
+            canSelectMany: false,
+            filters: { '白名单批量用户名单': ['txt', 'csv'] },
+        }))?.[0];
+        if (!selected || signal.aborted) {
+            return;
+        }
+        if (selected.scheme !== 'file') {
+            throw new WhitelistImportError('请选择批量用户名单');
+        }
+        const rows = await readWhitelistFile(selected.fsPath, signal);
+        if (signal.aborted) {
+            return;
+        }
+        let existing: WhitelistUserResponse[];
+        try {
+            existing = await session.api.listWhitelistUsers();
+        } catch (error) {
+            if (!signal.aborted && !showMaintenanceAnnouncement(error, { modal: false })) {
+                throw new WhitelistImportError('获取现有白名单用户失败，本次批量添加已取消。');
+            }
+            return;
+        }
+        if (signal.aborted) {
+            return;
+        }
+        const { entries, skipped } = await planWhitelistImport(rows, existing, signal);
+        if (signal.aborted) {
+            return;
+        }
+        if (!entries.length) {
+            void vscode.window.showInformationMessage('文件中的用户均已在白名单中，无需添加。');
+            return;
+        }
+        const preview = entries.slice(0, 5).map(entry => entry.request.user_id).join('、');
+        const confirmed = await confirmAction(`即将添加 ${preview} ${entries.length > 5 ? '等' : ''}至白名单中。`, '确认添加');
+        if (!confirmed || signal.aborted) {
+            return;
+        }
+        const current = await this.authorizeSession(panel, generation);
+        if (!current || signal.aborted) {
+            return;
+        }
+        if (current.userId !== session.userId || current.baseUrl !== session.baseUrl) {
+            throw new WhitelistImportError('管理员身份或服务地址已变更，请重新选择白名单配置文件。');
+        }
+        await this.submitWhitelistUsers(current.api, entries, skipped, signal);
+        if (!signal.aborted) {
+            // An overlapping refresh may have read the list before the last write.
+            await this.refreshPromise;
+            await this.refresh(panel, generation, false, true);
+        }
+    }
+
+    private async submitWhitelistUsers(api: AdminRestApi, entries: WhitelistImportEntry[], skipped: number, signal: AbortSignal): Promise<void> {
+        let success = 0;
+        let failed = 0;
+        let uncertain = 0;
+        let processed = 0;
+        let interrupted = false;
+        const details: string[] = [];
+        await vscode.window.withProgress({
+            location: vscode.ProgressLocation.Notification,
+            title: '正在批量添加白名单用户',
+            cancellable: true,
+        }, async (progress, token) => {
+            for (const { lineNumber, request } of entries) {
+                if (signal.aborted || token.isCancellationRequested) {
+                    break;
+                }
+                progress.report({ message: `(${++processed}/${entries.length})` });
+                try {
+                    await api.addWhitelistUser(request);
+                    success++;
+                } catch (error) {
+                    if (signal.aborted) {
+                        return;
+                    }
+                    const status = error instanceof RestClientError && error.kind === 'http' ? error.statusCode : undefined;
+                    let failure = error;
+                    if (status === 409 && !token.isCancellationRequested) {
+                        // A conflict isn't necessarily a duplicate. Verify it without ever updating the quota.
+                        try {
+                            const users = await api.listWhitelistUsers();
+                            if (users.some(user => user.user_id === request.user_id)) {
+                                skipped++;
+                                continue;
+                            }
+                        } catch (lookupError) {
+                            failure = lookupError;
+                            interrupted = true;
+                        }
+                    }
+                    if (signal.aborted) {
+                        return;
+                    }
+                    const maintenance = showMaintenanceAnnouncement(failure, { modal: false });
+                    if (maintenance || (status && status < 500)) {
+                        failed++;
+                    } else {
+                        uncertain++;
+                    }
+                    if (!maintenance && details.length < 10) {
+                        const message = failure instanceof Error ? failure.message : '请求失败';
+                        details.push(`第 ${lineNumber} 行，${request.user_id}：${message}`);
+                    }
+                    if (interrupted || (status !== 400 && status !== 409)) {
+                        interrupted = true;
+                        break;
+                    }
+                }
+            }
+        });
+        if (signal.aborted) {
+            return;
+        }
+        if (!failed && !uncertain && processed === entries.length) {
+            void vscode.window.showInformationMessage(`白名单批量添加完成，成功添加 ${success} 位用户。`);
+            return;
+        }
+        const counts = [`成功 ${success} 位`, `跳过 ${skipped} 位`, `失败 ${failed} 位`];
+        if (uncertain) {
+            counts.push(`结果待核实 ${uncertain} 位`);
+        }
+        if (processed < entries.length) {
+            counts.push(`未执行 ${entries.length - processed} 位`);
+        }
+        const state = interrupted ? '已中断' : processed < entries.length ? '已取消' : '完成';
+        void vscode.window.showWarningMessage([`白名单批量添加${state}，${counts.join('，')}。`, ...details].join('\n'));
     }
 
     private async uploadImage(
@@ -2098,7 +2282,7 @@ export class AdminPanel implements vscode.Disposable {
             if (!this.isActive(panel, generation)) {
                 return;
             }
-            if (this.logOpen || this.selectOpen || this.state.activeTab === 'volume' || this.isOperationInFlight(generation)) {
+            if (this.logOpen || this.selectOpen || this.state.activeTab === 'volume' || this.whitelistImport || this.isOperationInFlight(generation)) {
                 this.scheduleRefreshTimer(panel, generation);
                 return;
             }
@@ -2156,6 +2340,8 @@ export class AdminPanel implements vscode.Disposable {
     }
 
     private disposePanelResources(): void {
+        this.whitelistImport?.controller.abort();
+        this.whitelistImport = undefined;
         const subscriptions = this.panelDisposables;
         this.panelDisposables = [];
         for (const subscription of subscriptions) {
@@ -2189,6 +2375,7 @@ const ADMIN_ACTIONS = new Set([
     'containerAction',
     'connectContainer',
     'addWhitelistUser',
+    'batchAddWhitelistUsers',
     'setWhitelistUserLimit',
     'deleteWhitelistUser',
     'addAdminUser',
