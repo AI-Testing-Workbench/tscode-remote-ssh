@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,8 +13,7 @@ import { Log } from './mocks/logger';
 import type { Log as SourceLog } from '../src/common/logger';
 import * as vscode from './mocks/vscode';
 import { runDocker } from './utils/run-docker';
-import { getMappedPort } from './utils/get-mapped-port';
-import { waitForSSHReady } from './utils/wait-for-ssh-ready';
+import { createDockerSSH } from './utils/docker-ssh';
 import { prepareAlpineServerRuntime, prepareServerPath } from './utils/prepare-server';
 import { getConfiguredContainerConfigPath } from '../src/containerConfig';
 
@@ -68,7 +66,7 @@ for (const file of files.value) {
   }
 
   const { client, server } = document.value as { client: ClientOptions; server: ServerOptions };
-  const containerName = `open-remote-ssh-test-${randomUUID()}`;
+  const container = createDockerSSH(server);
 
   describe.sequential(name, () => {
     let hostPort: number;
@@ -80,40 +78,13 @@ for (const file of files.value) {
         runDocker(['pull', server.image]);
       }
 
-      runDocker(['rm', '-f', containerName], true);
-
-      runDocker([
-        'run',
-        '--detach',
-        '--rm',
-        '--name',
-        containerName,
-        '--publish',
-        '2222',
-        '--env',
-        `USER_NAME=${server.username}`,
-        '--env',
-        `USER_PASSWORD=${server.password}`,
-        '--env',
-        'PASSWORD_ACCESS=true',
-        '--env',
-        'SUDO_ACCESS=false',
-        '--env',
-        'LOG_STDOUT=true',
-        server.image,
-      ]);
-
-      hostPort = getMappedPort(containerName);
-
-      await waitForSSHReady(server.username, server.password, hostPort, 60_000);
+      hostPort = await container.start();
       if (server.image === 'local-alpine-bash') {
-        prepareAlpineServerRuntime(containerName, server.username);
+        prepareAlpineServerRuntime(container.name, server.username);
       }
     }, 120_000);
 
-    afterAll(() => {
-      runDocker(['rm', '-f', containerName], true);
-    });
+    afterAll(container.dispose);
 
     it(`test-${name}`, async () => {
       const fixtureFiles = { ...client.files };

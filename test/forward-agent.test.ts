@@ -1,5 +1,4 @@
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fse from '@zokugun/fs-extra-plus/sync';
@@ -10,9 +9,7 @@ import { RemoteSSHResolver, getRemoteAuthority } from './rewires/remote';
 import { Log } from './mocks/logger';
 import type { Log as SourceLog } from '../src/common/logger';
 import * as vscode from './mocks/vscode';
-import { runDocker } from './utils/run-docker';
-import { getMappedPort } from './utils/get-mapped-port';
-import { waitForSSHReady } from './utils/wait-for-ssh-ready';
+import { createDockerSSH } from './utils/docker-ssh';
 import { prepareServerPath } from './utils/prepare-server';
 import { getConfiguredContainerConfigPath } from '../src/containerConfig';
 
@@ -38,7 +35,7 @@ const IMAGE = 'local-ubuntu-bash';
 const USERNAME = 'openremotessh';
 const PASSWORD = 'openremotessh';
 
-const containerName = `open-remote-ssh-test-${randomUUID()}`;
+const container = createDockerSSH({ image: IMAGE, username: USERNAME, password: PASSWORD });
 
 let authSock: string;
 let agentPid: string | undefined;
@@ -61,37 +58,12 @@ beforeAll(async () => {
     authSock = socketMatch[1];
   }
 
-  runDocker(['rm', '-f', containerName], true);
-
-  runDocker([
-    'run',
-    '--detach',
-    '--rm',
-    '--name',
-    containerName,
-    '--publish',
-    '2222',
-    '--env',
-    `USER_NAME=${USERNAME}`,
-    '--env',
-    `USER_PASSWORD=${PASSWORD}`,
-    '--env',
-    'PASSWORD_ACCESS=true',
-    '--env',
-    'SUDO_ACCESS=false',
-    '--env',
-    'LOG_STDOUT=true',
-    IMAGE,
-  ]);
-
-  hostPort = getMappedPort(containerName);
-
-  await waitForSSHReady(USERNAME, PASSWORD, hostPort, 60_000);
+  hostPort = await container.start();
 }, 120_000);
 
 afterAll(() => {
   try {
-    runDocker(['rm', '-f', containerName], true);
+    container.dispose();
   } finally {
     if (agentPid) {
       execFileSync('ssh-agent', ['-k'], { env: { ...process.env, SSH_AGENT_PID: agentPid, SSH_AUTH_SOCK: authSock } });
